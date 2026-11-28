@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/djylb/netx/deadline"
 	"github.com/djylb/netx/internal/clock"
 )
 
@@ -27,22 +28,19 @@ func NewWriteGate(pc net.PacketConn) *WriteGate {
 type Writer struct {
 	mu       sync.Mutex
 	deadline time.Time
-	expiry   clock.Deadline
+	expiry   deadline.Deadline
 	active   *WriteGate
 	applying int
 	updates  sync.WaitGroup
 	closed   bool
 }
 
-// NewWriter returns a writer with no deadline.
-func NewWriter() Writer { return Writer{expiry: clock.MakeDeadline()} }
-
 // Write serializes a send and its deadline changes with the other users of the
 // socket. A nil writer is a listener send with no flow deadline.
 func (g *WriteGate) Write(w *Writer, done <-chan struct{}, send func() (int, error)) (int, error) {
 	var timeout <-chan struct{}
 	if w != nil {
-		timeout = w.expiry.Wait()
+		timeout = w.expiry.Done()
 	}
 	select {
 	case g.token <- struct{}{}:

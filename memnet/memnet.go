@@ -14,7 +14,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/djylb/netx/deadline"
 	"github.com/djylb/netx/internal/bufpool"
+	"github.com/djylb/netx/internal/clock"
 	"github.com/djylb/netx/internal/netutil"
 	"github.com/djylb/timeshim"
 )
@@ -217,8 +219,6 @@ func (n *Net) ListenPacket(_ context.Context, _, addr string) (net.PacketConn, e
 	if n.packets == nil {
 		n.packets = make(map[string]*packetConn)
 	}
-	p.rdl.init()
-	p.wdl.init()
 	n.packets[a] = p
 	return p, nil
 }
@@ -288,61 +288,25 @@ type packetConn struct {
 	// Under n.mu: delayed packets reserve a receive queue slot before copying.
 	pending         int
 	nextIn, nextOut time.Time
-	rdl, wdl        pipeDeadline
+	rdl, wdl        deadline.Deadline
 }
 
 func (p *packetConn) ReadFrom(b []byte) (int, net.Addr, error) {
-	for {
-		select {
-		case <-p.done:
-			return 0, nil, net.ErrClosed
-		default:
-		}
-		dl, moved := p.rdl.snapshot()
-		// A deadline set while blocked applies to this read, as on a
-		// real socket.
-		var (
-			d      datagram
-			got    bool
-			err    error
-			passed = waitDeadline(dl, func(timeout <-chan time.Time) bool {
-				select {
-				case d = <-p.in:
-					got = true
-				case <-p.done:
-					err = net.ErrClosed
-				case <-timeout:
-					return true
-				case <-moved:
-				}
-				return false
-			})
-		)
-		switch {
-		case passed:
-			return 0, nil, os.ErrDeadlineExceeded
-		case err != nil:
-			return 0, nil, err
-		case got:
-			return copy(b, d.b), d.from, nil
-		}
+	if clock.IsClosed(p.done) {
+		return 0, nil, net.ErrClosed
 	}
-}
-
-// waitDeadline calls wait with a channel that receives once deadline has
-// passed (nil for the zero deadline) and reports whether the deadline had
-// passed or wait reported it so. The timer stops when wait returns.
-func waitDeadline(deadline time.Time, wait func(timeout <-chan time.Time) bool) bool {
-	if deadline.IsZero() {
-		return wait(nil)
+	expired := p.rdl.Done()
+	if clock.IsClosed(expired) {
+		return 0, nil, os.ErrDeadlineExceeded
 	}
-	d := time.Until(deadline)
-	if d <= 0 {
-		return true
+	select {
+	case d := <-p.in:
+		return copy(b, d.b), d.from, nil
+	case <-p.done:
+		return 0, nil, net.ErrClosed
+	case <-expired:
+		return 0, nil, os.ErrDeadlineExceeded
 	}
-	t := time.NewTimer(d)
-	defer t.Stop()
-	return wait(t.C)
 }
 
 func (p *packetConn) WriteTo(b []byte, addr net.Addr) (int, error) {
@@ -351,7 +315,7 @@ func (p *packetConn) WriteTo(b []byte, addr net.Addr) (int, error) {
 		return 0, net.ErrClosed
 	default:
 	}
-	if p.wdl.expired() {
+	if p.wdl.Err() != nil {
 		return 0, os.ErrDeadlineExceeded
 	}
 	if len(b) > bufpool.MaxDatagram {
@@ -431,6 +395,8 @@ func (p *packetConn) deliver(d datagram) {
 func (p *packetConn) Close() error {
 	p.once.Do(func() {
 		close(p.done)
+		p.rdl.Stop()
+		p.wdl.Stop()
 		p.n.mu.Lock()
 		delete(p.n.packets, p.addr.s)
 		p.n.mu.Unlock()
@@ -440,14 +406,14 @@ func (p *packetConn) Close() error {
 
 func (p *packetConn) LocalAddr() net.Addr { return p.addr }
 
-func (p *packetConn) SetDeadline(t time.Time) error { p.wdl.set(t); return p.SetReadDeadline(t) }
+func (p *packetConn) SetDeadline(t time.Time) error { p.wdl.Set(t); return p.SetReadDeadline(t) }
 
 func (p *packetConn) SetReadDeadline(t time.Time) error {
-	p.rdl.set(t)
+	p.rdl.Set(t)
 	return nil
 }
 
-func (p *packetConn) SetWriteDeadline(t time.Time) error { p.wdl.set(t); return nil }
+func (p *packetConn) SetWriteDeadline(t time.Time) error { p.wdl.Set(t); return nil }
 
 // halfConn is one end of a stream connection: r carries the peer's bytes,
 // w ours, so CloseWrite is a FIN (the peer reads EOF and may still write)
@@ -492,11 +458,11 @@ func (c *halfConn) Close() error {
 func (c *halfConn) SetLinger(sec int) error            { c.linger0.Store(sec == 0); return nil }
 func (c *halfConn) LocalAddr() net.Addr                { return pipeAddr{} }
 func (c *halfConn) RemoteAddr() net.Addr               { return pipeAddr{} }
-func (c *halfConn) SetReadDeadline(t time.Time) error  { c.r.rdl.set(t); return nil }
-func (c *halfConn) SetWriteDeadline(t time.Time) error { c.w.wdl.set(t); return nil }
+func (c *halfConn) SetReadDeadline(t time.Time) error  { c.r.rdl.Set(t); return nil }
+func (c *halfConn) SetWriteDeadline(t time.Time) error { c.w.wdl.Set(t); return nil }
 func (c *halfConn) SetDeadline(t time.Time) error {
-	c.r.rdl.set(t)
-	c.w.wdl.set(t)
+	c.r.rdl.Set(t)
+	c.w.wdl.Set(t)
 	return nil
 }
 
@@ -517,14 +483,11 @@ type streamDir struct {
 	rst      bool          // RST: both ends fail at once, the bytes dropped
 	rclosed  bool          // the reader closed: writes fail
 	changed  chan struct{} // closed and replaced on every state change
-	rdl, wdl pipeDeadline
+	rdl, wdl deadline.Deadline
 }
 
 func newStreamDir() *streamDir {
-	d := &streamDir{changed: make(chan struct{})}
-	d.rdl.init()
-	d.wdl.init()
-	return d
+	return &streamDir{changed: make(chan struct{})}
 }
 
 // signalLocked wakes every waiter.
@@ -543,7 +506,7 @@ func (d *streamDir) read(p []byte) (int, error) {
 		case d.rclosed:
 			d.mu.Unlock()
 			return 0, io.ErrClosedPipe
-		case d.rdl.expired():
+		case d.rdl.Err() != nil:
 			d.mu.Unlock()
 			return 0, os.ErrDeadlineExceeded
 		case len(d.buf) > 0:
@@ -562,8 +525,10 @@ func (d *streamDir) read(p []byte) (int, error) {
 		}
 		ch := d.changed
 		d.mu.Unlock()
-		if err := d.rdl.wait(ch); err != nil {
-			return 0, err
+		select {
+		case <-ch:
+		case <-d.rdl.Done():
+			return 0, os.ErrDeadlineExceeded
 		}
 	}
 }
@@ -582,7 +547,7 @@ func (d *streamDir) write(p []byte) (int, error) {
 		case d.rclosed:
 			d.mu.Unlock()
 			return n, io.ErrClosedPipe
-		case d.wdl.expired():
+		case d.wdl.Err() != nil:
 			d.mu.Unlock()
 			return n, os.ErrDeadlineExceeded
 		case n == len(p):
@@ -599,8 +564,10 @@ func (d *streamDir) write(p []byte) (int, error) {
 		}
 		ch := d.changed
 		d.mu.Unlock()
-		if err := d.wdl.wait(ch); err != nil {
-			return n, err
+		select {
+		case <-ch:
+		case <-d.wdl.Done():
+			return n, os.ErrDeadlineExceeded
 		}
 	}
 }
@@ -609,6 +576,7 @@ func (d *streamDir) closeWrite() {
 	d.mu.Lock()
 	if !d.wclosed {
 		d.wclosed = true
+		d.wdl.Stop()
 		d.signalLocked()
 	}
 	d.mu.Unlock()
@@ -629,60 +597,9 @@ func (d *streamDir) closeRead() {
 	d.mu.Lock()
 	if !d.rclosed {
 		d.rclosed = true
+		d.rdl.Stop()
 		d.buf = nil
 		d.signalLocked()
 	}
 	d.mu.Unlock()
-}
-
-// pipeDeadline is a settable deadline that wakes the waiters when it moves.
-type pipeDeadline struct {
-	mu    sync.Mutex
-	t     time.Time
-	moved chan struct{}
-}
-
-func (dl *pipeDeadline) init() { dl.moved = make(chan struct{}) }
-
-func (dl *pipeDeadline) set(t time.Time) {
-	dl.mu.Lock()
-	dl.t = t
-	close(dl.moved)
-	dl.moved = make(chan struct{})
-	dl.mu.Unlock()
-}
-
-func (dl *pipeDeadline) expired() bool {
-	dl.mu.Lock()
-	defer dl.mu.Unlock()
-	return !dl.t.IsZero() && !time.Now().Before(dl.t)
-}
-
-func (dl *pipeDeadline) snapshot() (time.Time, <-chan struct{}) {
-	dl.mu.Lock()
-	defer dl.mu.Unlock()
-	return dl.t, dl.moved
-}
-
-// wait blocks until ch is closed (nil) or the deadline passes.
-func (dl *pipeDeadline) wait(ch <-chan struct{}) error {
-	for {
-		t, moved := dl.snapshot()
-		done := false
-		if waitDeadline(t, func(timeout <-chan time.Time) bool {
-			select {
-			case <-ch:
-				done = true
-			case <-timeout:
-				return true
-			case <-moved:
-			}
-			return false
-		}) {
-			return os.ErrDeadlineExceeded
-		}
-		if done {
-			return nil
-		}
-	}
 }

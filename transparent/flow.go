@@ -291,9 +291,6 @@ func (l *FlowListener) newFlow(key flowKey, redirected bool) *FlowConn {
 		local:      net.UDPAddrFromAddrPort(key.dst),
 		remote:     net.UDPAddrFromAddrPort(key.src),
 	}
-	if !redirected {
-		f.writer = dgram.NewWriter()
-	}
 	f.q.Init(l.opts.queue, l.epoch)
 	f.datagramSource = dgram.NewSource(f, &f.q)
 	return f

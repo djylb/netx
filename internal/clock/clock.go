@@ -2,7 +2,6 @@
 package clock
 
 import (
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -52,71 +51,6 @@ func (e *Epoch) At(t time.Time) int64 { return int64(t.Sub(e.base)) }
 
 // Past is a deadline long passed, which interrupts blocked I/O.
 var Past = time.Unix(1, 0)
-
-// Deadline is a resettable deadline whose expiry closes a channel, as in
-// net.Pipe. Its zero value is not usable; see MakeDeadline.
-type Deadline struct {
-	timer   *time.Timer   // under mu
-	cancel  chan struct{} // closed when the deadline expires; never nil; under mu
-	mu      sync.Mutex
-	stopped bool // set by Stop: no more timers; under mu
-}
-
-// MakeDeadline returns a deadline that is not set.
-func MakeDeadline() Deadline {
-	return Deadline{cancel: make(chan struct{})}
-}
-
-// Set makes the deadline expire at t, or never for the zero t. A wait on the
-// channel of an earlier Wait goes on unless t has passed.
-func (d *Deadline) Set(t time.Time) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.timer != nil && !d.timer.Stop() {
-		<-d.cancel // the timer fired: wait until it closed the channel
-	}
-	d.timer = nil
-	if d.stopped {
-		return
-	}
-	closed := IsClosed(d.cancel)
-	if t.IsZero() {
-		if closed {
-			d.cancel = make(chan struct{})
-		}
-		return
-	}
-	if dur := time.Until(t); dur > 0 {
-		if closed {
-			d.cancel = make(chan struct{})
-		}
-		cancel := d.cancel
-		d.timer = time.AfterFunc(dur, func() { close(cancel) })
-		return
-	}
-	if !closed {
-		close(d.cancel)
-	}
-}
-
-// Stop releases the pending timer, if any, without changing whether the
-// deadline has expired, and keeps later calls of Set from starting another.
-func (d *Deadline) Stop() {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.timer != nil && !d.timer.Stop() {
-		<-d.cancel // the timer fired: wait until it closed the channel
-	}
-	d.timer = nil
-	d.stopped = true
-}
-
-// Wait returns a channel that is closed once the deadline has expired.
-func (d *Deadline) Wait() <-chan struct{} {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return d.cancel
-}
 
 // IsClosed reports whether c is closed.
 func IsClosed(c <-chan struct{}) bool {

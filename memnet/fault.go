@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/djylb/netx/internal/clock"
 	"github.com/djylb/timeshim"
 )
 
@@ -164,29 +165,16 @@ func (c *faultConn) Write(b []byte) (int, error) {
 	if delay := addDelay(l.Delay, transmission(len(b), l.Rate)); delay > 0 {
 		timer := timeshim.NewTimer(timeshim.Or(c.n.Clock), delay)
 		defer timer.Stop()
-		for {
-			deadline, moved := c.w.wdl.snapshot()
-			ready, closed := false, false
-			if waitDeadline(deadline, func(timeout <-chan time.Time) bool {
-				select {
-				case <-timer.C:
-					ready = true
-				case <-c.done:
-					closed = true
-				case <-moved:
-				case <-timeout:
-					return true
-				}
-				return false
-			}) {
-				return 0, os.ErrDeadlineExceeded
-			}
-			if closed {
-				return 0, net.ErrClosed
-			}
-			if ready {
-				break
-			}
+		expired := c.w.wdl.Done()
+		if clock.IsClosed(expired) {
+			return 0, os.ErrDeadlineExceeded
+		}
+		select {
+		case <-timer.C:
+		case <-c.done:
+			return 0, net.ErrClosed
+		case <-expired:
+			return 0, os.ErrDeadlineExceeded
 		}
 	}
 	return c.halfConn.Write(b)

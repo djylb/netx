@@ -77,7 +77,7 @@ func TestQueueDeadlineAndClose(t *testing.T) {
 	q.Enqueue([]byte("y"))
 	q.Close(io.EOF)
 	q.SetReadDeadline(clock.Past) // as by a setter racing with Close
-	if clock.IsClosed(q.readDeadline.Wait()) {
+	if clock.IsClosed(q.readDeadline.Done()) {
 		t.Fatal("a stopped deadline was reset after Close")
 	}
 	if q.Len() != 0 {

@@ -27,10 +27,11 @@ func TestPackageDependencies(t *testing.T) {
 	type pkgRule struct {
 		pkg  string
 		tls  bool
-		leaf bool // the standard library and internal packages only
+		leaf bool // the standard library, internal packages and deadline only
 	}
 	rules := []pkgRule{
 		{module, false, false},
+		{module + "/deadline", false, true},
 		{module + "/internal/bufpool", false, true},
 		{module + "/internal/clock", false, true},
 		{module + "/internal/creds", false, true},
@@ -63,7 +64,7 @@ func TestPackageDependencies(t *testing.T) {
 	}
 	const internalPrefix = module + "/internal/"
 	allowedInternal := map[string][]string{
-		internalPrefix + "dgram":     {internalPrefix + "clock", internalPrefix + "bufpool"},
+		internalPrefix + "dgram":     {internalPrefix + "clock", internalPrefix + "bufpool", module + "/deadline"},
 		internalPrefix + "dnslookup": {internalPrefix + "bufpool"},
 		internalPrefix + "flowtable": {internalPrefix + "dgram", internalPrefix + "clock"},
 	}
@@ -117,7 +118,7 @@ func TestPackageDependencies(t *testing.T) {
 			if dep == "crypto/tls" && !rule.tls {
 				t.Errorf("%s links %s", path, dep)
 			}
-			if rule.leaf && (dep == module || strings.HasPrefix(dep, module+"/") && !strings.HasPrefix(dep, internalPrefix)) {
+			if rule.leaf && dep != module+"/deadline" && (dep == module || strings.HasPrefix(dep, module+"/") && !strings.HasPrefix(dep, internalPrefix)) {
 				t.Errorf("%s depends on %s", path, dep)
 			}
 		}

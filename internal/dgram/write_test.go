@@ -20,7 +20,7 @@ func TestInterruptSharedWrite(t *testing.T) {
 	for _, closeFlow := range []bool{false, true} {
 		synctest.Test(t, func(t *testing.T) {
 			a, b := net.Pipe()
-			writer := NewWriter()
+			var writer Writer
 			done, entered := make(chan struct{}), make(chan struct{})
 			gate := NewWriteGate(blockingPacket{conn: a})
 			result := make(chan error, 1)
@@ -29,7 +29,7 @@ func TestInterruptSharedWrite(t *testing.T) {
 				result <- err
 			}()
 			<-entered
-			other := NewWriter()
+			var other Writer
 			next := make(chan error, 1)
 			go func() {
 				_, err := gate.Write(&other, nil, func() (int, error) { return a.Write([]byte{2}) })
@@ -75,7 +75,7 @@ type deadlinePacket struct {
 func (pc deadlinePacket) SetWriteDeadline(d time.Time) error { return pc.set(d) }
 
 func TestPlainSharedWrite(t *testing.T) {
-	w := NewWriter()
+	var w Writer
 	defer w.Close()
 	pc := deadlinePacket{set: func(time.Time) error { return errors.ErrUnsupported }}
 	if n, err := NewWriteGate(pc).Write(&w, nil, func() (int, error) { return 1, nil }); err != nil || n != 1 {
@@ -84,7 +84,7 @@ func TestPlainSharedWrite(t *testing.T) {
 }
 
 func TestReentrantSharedDeadline(t *testing.T) {
-	w := NewWriter()
+	var w Writer
 	defer w.Close()
 	_ = w.SetDeadline(time.Now().Add(time.Hour))
 	pc := deadlinePacket{set: func(time.Time) error { w.Close(); return nil }}
@@ -96,7 +96,7 @@ func TestReentrantSharedDeadline(t *testing.T) {
 // Hold the first installation open while a second setter asks for a deadline
 // the socket rejects. Each caller observes the result before it returns.
 func TestConcurrentDeadlineError(t *testing.T) {
-	w := NewWriter()
+	var w Writer
 	defer w.Close()
 	first := time.Now().Add(time.Hour)
 	second := first.Add(time.Hour)
@@ -123,7 +123,7 @@ func TestConcurrentDeadlineError(t *testing.T) {
 }
 
 func TestPanickingDeadlineReleasesGate(t *testing.T) {
-	w := NewWriter()
+	var w Writer
 	defer w.Close()
 	_ = w.SetDeadline(time.Now().Add(time.Hour))
 	pc := deadlinePacket{set: func(d time.Time) error {

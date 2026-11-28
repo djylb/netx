@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/djylb/netx/deadline"
 	"github.com/djylb/netx/internal/bufpool"
 	"github.com/djylb/netx/internal/clock"
 )
@@ -26,7 +27,7 @@ type Queue struct {
 	closed chan struct{}
 	epoch  *clock.Epoch
 	// readDeadline fails reads once it has expired.
-	readDeadline clock.Deadline
+	readDeadline deadline.Deadline
 	ring         []*[]byte    // datagrams, in bufpool.Small buffers when they fit
 	limit        int          // the most datagrams queued
 	n            int          // datagrams in ring
@@ -55,7 +56,6 @@ func (q *Queue) Init(n int, e *clock.Epoch) {
 	q.budget = int64(q.limit) * bufpool.SmallSize
 	q.ready = make(chan struct{}, 1)
 	q.closed = make(chan struct{})
-	q.readDeadline = clock.MakeDeadline()
 }
 
 // Cost is the memory that a queued datagram of n bytes holds: a bufpool.Small
@@ -146,7 +146,7 @@ func (q *Queue) Next() (*[]byte, error) {
 		if clock.IsClosed(q.closed) {
 			return nil, q.err
 		}
-		expired := q.readDeadline.Wait()
+		expired := q.readDeadline.Done()
 		if clock.IsClosed(expired) {
 			return nil, os.ErrDeadlineExceeded
 		}

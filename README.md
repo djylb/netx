@@ -53,6 +53,12 @@ certificate caches default `IdleTimeout` to `DefaultIdleTimeout` (24h).
 `forwarded` does not import `net/http`: it takes a header as the
 `map[string][]string` that `http.Header` is.
 
+Use `deadline.New(deadline.Config{})` to share a resettable deadline across
+blocked operations. Select on `d.Done()` and check `d.Err()` for expiry.
+Set or clear the deadline with `d.Set(t)`, and call `d.Stop()` to release
+its timer when finished. A zero-value `deadline.Deadline` also starts with
+no expiry and uses the system clock.
+
 ## Install
 
 ```bash

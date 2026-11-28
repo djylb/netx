@@ -665,7 +665,7 @@ func (l *PacketListener) newConn(p []byte, k packetFlow, addr net.Addr, sock *pa
 
 // makeConn returns a connection to peer under k, which writes from sock.
 func (l *PacketListener) makeConn(k packetFlow, peer net.Addr, sock *packetSocket) *packetConn {
-	c := &packetConn{l: l, peerKey: k.peer, peer: peer, sock: sock, writer: dgram.NewWriter()}
+	c := &packetConn{l: l, peerKey: k.peer, peer: peer, sock: sock}
 	if k.local.ap.IsValid() {
 		c.setReplySource(k.local)
 	}
