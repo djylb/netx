@@ -2,10 +2,10 @@ package socks5
 
 import (
 	"sync"
-
-	"github.com/djylb/netx/internal/netutil"
 	"testing"
 	"time"
+
+	"github.com/djylb/netx/internal/netutil"
 )
 
 func TestSetUDPIdleTimeout(t *testing.T) {
