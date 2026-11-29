@@ -265,12 +265,11 @@ func TestPossessionFraming(t *testing.T) {
 // not even a challenge made with the all-zero key it would otherwise have.
 func TestPossessionZeroChallenger(t *testing.T) {
 	var raw [challengeSize]byte
-	raw[0] = challengeVersion
-	binary.BigEndian.PutUint64(raw[1:9], uint64(time.Now().Add(100*365*24*time.Hour).UnixNano()))
+	binary.BigEndian.PutUint64(raw[:8], uint64(time.Now().Add(100*365*24*time.Hour).UnixNano()))
 	m := hmac.New(sha256.New, make([]byte, sha256.Size))
-	m.Write(raw[:9+nonceSize])
+	m.Write(raw[:macOffset])
 	m.Write([]byte("p"))
-	m.Sum(raw[9+nonceSize : 9+nonceSize])
+	m.Sum(raw[macOffset:macOffset])
 	forged := base64.RawURLEncoding.EncodeToString(raw[:])
 	key := testEd25519Key(t)
 	sig, err := SignPossession(key, "p", forged)
@@ -303,7 +302,7 @@ func TestPossessionOwnClock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if offset := time.Duration(binary.BigEndian.Uint64(raw[1:9])); offset < time.Minute || offset > time.Minute+time.Hour {
+	if offset := time.Duration(binary.BigEndian.Uint64(raw[:8])); offset < time.Minute || offset > time.Minute+time.Hour {
 		t.Fatalf("challenge expiry = %v after the Challenger's creation, want about the TTL", offset)
 	}
 	key := testEd25519Key(t)
@@ -319,7 +318,7 @@ func TestPossessionOwnClock(t *testing.T) {
 	if err := c.Verify(key.Public(), "p", challenge, sig); !errors.Is(err, ErrChallengeUsed) {
 		t.Fatalf("Verify() again = %v", err)
 	}
-	if c.used[0].expiry != int64(binary.BigEndian.Uint64(raw[1:9])) {
+	if c.used[0].expiry != int64(binary.BigEndian.Uint64(raw[:8])) {
 		t.Fatal("used challenge is kept until another time than its expiry")
 	}
 }

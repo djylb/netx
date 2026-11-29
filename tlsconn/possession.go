@@ -255,13 +255,13 @@ func NewChallenger(opts ChallengerOptions) (*Challenger, error) {
 	return c, nil
 }
 
-// A challenge is its version, its expiry in nanoseconds of the Challenger's
+// A challenge is its expiry in nanoseconds of the Challenger's
 // monotonic clock since its creation, a random nonce
 // and the HMAC of those and the purpose, in unpadded URL-safe base64.
 const (
-	challengeVersion = 1
-	nonceSize        = 16
-	challengeSize    = 1 + 8 + nonceSize + sha256.Size
+	nonceSize     = 16
+	macOffset     = 8 + nonceSize
+	challengeSize = macOffset + sha256.Size
 )
 
 // Challenge returns a new challenge for purpose, such as a string naming
@@ -272,12 +272,11 @@ func (c *Challenger) Challenge(purpose string) (string, error) {
 		return "", ErrNoChallenger
 	}
 	var raw [challengeSize]byte
-	raw[0] = challengeVersion
-	binary.BigEndian.PutUint64(raw[1:9], uint64(c.elapsed()+int64(c.ttl)))
-	if _, err := rand.Read(raw[9 : 9+nonceSize]); err != nil {
+	binary.BigEndian.PutUint64(raw[:8], uint64(c.elapsed()+int64(c.ttl)))
+	if _, err := rand.Read(raw[8:macOffset]); err != nil {
 		return "", err
 	}
-	c.mac(raw[9+nonceSize:9+nonceSize], raw[:9+nonceSize], purpose)
+	c.mac(raw[macOffset:macOffset], raw[:macOffset], purpose)
 	return base64.RawURLEncoding.EncodeToString(raw[:]), nil
 }
 
@@ -290,7 +289,7 @@ func (c *Challenger) Expiry(purpose, challenge string) (time.Time, error) {
 	if err != nil {
 		return time.Time{}, err
 	}
-	return c.epoch.Add(time.Duration(binary.BigEndian.Uint64(raw[1:9]))).Round(0), nil
+	return c.epoch.Add(time.Duration(binary.BigEndian.Uint64(raw[:8]))).Round(0), nil
 }
 
 // Verify checks that sig, made by SignPossession for purpose and challenge,
@@ -306,7 +305,7 @@ func (c *Challenger) Verify(pub crypto.PublicKey, purpose, challenge string, sig
 	if err != nil {
 		return err
 	}
-	expiry := int64(binary.BigEndian.Uint64(raw[1:9]))
+	expiry := int64(binary.BigEndian.Uint64(raw[:8]))
 	if c.elapsed() >= expiry {
 		return ErrChallengeExpired
 	}
@@ -314,7 +313,7 @@ func (c *Challenger) Verify(pub crypto.PublicKey, purpose, challenge string, sig
 		return err
 	}
 	var nonce [nonceSize]byte
-	copy(nonce[:], raw[9:9+nonceSize])
+	copy(nonce[:], raw[8:macOffset])
 	return c.use(nonce, expiry)
 }
 
@@ -327,12 +326,12 @@ func (c *Challenger) open(purpose, challenge string) (*[challengeSize]byte, erro
 	if base64.RawURLEncoding.EncodedLen(challengeSize) != len(challenge) {
 		return nil, ErrBadChallenge
 	}
-	if n, err := base64.RawURLEncoding.Decode(raw[:], []byte(challenge)); err != nil || n != challengeSize || raw[0] != challengeVersion {
+	if n, err := base64.RawURLEncoding.Decode(raw[:], []byte(challenge)); err != nil || n != challengeSize {
 		return nil, ErrBadChallenge
 	}
 	var want [sha256.Size]byte
-	c.mac(want[:0], raw[:9+nonceSize], purpose)
-	if !hmac.Equal(want[:], raw[9+nonceSize:]) {
+	c.mac(want[:0], raw[:macOffset], purpose)
+	if !hmac.Equal(want[:], raw[macOffset:]) {
 		return nil, ErrBadChallenge
 	}
 	return &raw, nil
