@@ -170,6 +170,9 @@ func Credentials(accounts map[string]string) UserPassAuth {
 // listener passed to Serve or in Allow.
 type Server struct {
 	life serve.Tracker
+	// udpIdle is the UDPIdleTimeout set by SetUDPIdleTimeout; nil means the
+	// field applies.
+	udpIdle atomic.Pointer[time.Duration]
 	// UDPSocket is the client-facing UDP socket shared by all associations,
 	// which the clients are told to send to. Datagrams are routed to an
 	// association by their source, which must have the IP address of its
@@ -300,6 +303,24 @@ type Server struct {
 	// half-close it right after the reply. By default the association ends
 	// with the control connection, as RFC 1928 specifies.
 	UDPOutlivesControl bool
+}
+
+// SetUDPIdleTimeout replaces UDPIdleTimeout while the server runs, with the
+// same meaning of zero and negative values. Associations that start after
+// the call use d; associations already running keep their timeout. It is
+// safe to call concurrently with the serving goroutines.
+func (s *Server) SetUDPIdleTimeout(d time.Duration) {
+	s.udpIdle.Store(&d)
+}
+
+// udpIdleTimeout returns the UDP idle timeout in effect for a new
+// association.
+func (s *Server) udpIdleTimeout() time.Duration {
+	d := s.UDPIdleTimeout
+	if v := s.udpIdle.Load(); v != nil {
+		d = *v
+	}
+	return netutil.Timeout(d, DefaultUDPIdleTimeout)
 }
 
 // ListenAndServe listens on the TCP address addr, ":1080" when empty, and

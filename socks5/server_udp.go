@@ -163,7 +163,7 @@ func (s *Server) newUDPRelay(pc net.PacketConn) *udpRelay {
 	r.l = udpflow.NewPacketListener(pc,
 		udpflow.WithPacketAcceptFilter(r.expects),
 		udpflow.WithPacketQueue(queue),
-		udpflow.WithPacketIdleTimeout(netutil.Timeout(s.UDPIdleTimeout, DefaultUDPIdleTimeout)),
+		udpflow.WithPacketIdleTimeout(s.udpIdleTimeout()),
 		udpflow.WithPacketClock(s.Clock),
 	)
 	go r.acceptLoop()
@@ -371,7 +371,7 @@ func (s *Server) associate(ctx context.Context, req *Request) error {
 	}
 	a := &association{s: s, req: req, relay: relay, ownsRelay: owns, out: out, key: key, announced: announced, exact: exact, done: make(chan struct{})}
 	a.mu.Lock()
-	a.pending = timeshim.Or(s.Clock).AfterFunc(netutil.Timeout(s.UDPIdleTimeout, DefaultUDPIdleTimeout), a.close)
+	a.pending = timeshim.Or(s.Clock).AfterFunc(s.udpIdleTimeout(), a.close)
 	a.mu.Unlock()
 	if !relay.add(a) {
 		// The reason, before a.close closes a relay of its own.
