@@ -140,8 +140,9 @@ func (n *Net) Dial(ctx context.Context, _, addr string) (net.Conn, error) {
 
 // DialFrom is Dial from host src: the dialer's LocalAddr and the accepted
 // end's RemoteAddr are src with an ephemeral port, so a listener sees
-// distinct client sources (per-source limits). From(src) dials this way.
-func (n *Net) DialFrom(ctx context.Context, src netip.Addr, addr string) (net.Conn, error) {
+// distinct client sources (per-source limits). The network is ignored.
+// From(src) dials this way.
+func (n *Net) DialFrom(ctx context.Context, _ string, src netip.Addr, addr string) (net.Conn, error) {
 	return n.dial(ctx, src, addr)
 }
 

@@ -2338,7 +2338,7 @@ if errors.As(err, &denied) { // errors.Is(err, safedial.ErrDenied) too
   closes a connection whose `RemoteAddr` is not the address dialed, for a
   `Forward` that might connect elsewhere.
 - `LocalAddr` selects a source IP with the system dialer or an injected
-  `Network` that implements `NetworkFrom`. An incompatible address family
+  `Network` that implements `lifecycle/rt.DialerFrom`. An incompatible address family
   returns `ErrLocalAddrFamily`. An explicit `Forward` or a network without
   source binding returns `ErrLocalAddrUnsupported` when `LocalAddr` is set.
   `Stagger` controls the delay between attempts, and `Clock` can drive that
@@ -2406,7 +2406,8 @@ n.SetLink("10.0.0.1:80", memnet.LinkPair{To: memnet.Link{Delay: 50 * time.Millis
   pair without a network.
 - Packet endpoints deliver whole datagrams through bounded queues and drop
   them when full or when nothing listens, as UDP does.
-- `Dial` to no listener fails with `ECONNREFUSED`. `DialFrom` and `From` set
+- `Dial` to no listener fails with `ECONNREFUSED`.
+  `DialFrom(ctx, network, src, addr)` and `From(src)` set
   the source host, with an ephemeral port, on both ends.
 - `SetLink` sets per address and direction a delay, a rate, a datagram loss
   (drawn from `Rand`) or `Off`, which refuses dials, drops datagrams and

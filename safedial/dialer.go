@@ -90,7 +90,10 @@ type Dialer struct {
 	Network Network
 	// LocalAddr is the source IP for DialContext. The zero address leaves
 	// source selection to the dialer. An injected Network must implement
-	// NetworkFrom when LocalAddr is set.
+	// [rt.DialerFrom] when LocalAddr is set. DialFrom receives an IP literal
+	// destination.
+	//
+	// [rt.DialerFrom]: https://pkg.go.dev/github.com/djylb/lifecycle/rt#DialerFrom
 	LocalAddr netip.Addr
 	// Policy decides which targets may be reached; DefaultPolicy if nil.
 	Policy Policy

@@ -24,6 +24,7 @@ func TestPackageDependencies(t *testing.T) {
 	}
 	const module = "github.com/djylb/netx"
 	const backoff = "github.com/djylb/lifecycle/backoff"
+	const rt = "github.com/djylb/lifecycle/rt"
 	const timeshim = "github.com/djylb/timeshim"
 	type pkgRule struct {
 		pkg  string
@@ -102,7 +103,7 @@ func TestPackageDependencies(t *testing.T) {
 		registered[rule.pkg] = rule
 	}
 	for path, p := range pkgs {
-		if p.Standard || path == "C" || path == timeshim || path == backoff {
+		if p.Standard || path == "C" || path == timeshim || path == backoff || path == rt {
 			continue
 		}
 		if path != module && !strings.HasPrefix(path, module+"/") {
@@ -130,7 +131,7 @@ func TestPackageDependencies(t *testing.T) {
 		}
 		for _, imports := range [][]string{p.TestImports, p.XTestImports} {
 			for _, dep := range imports {
-				if pkgs[dep].Standard || dep == timeshim || dep == backoff || dep == path {
+				if pkgs[dep].Standard || dep == timeshim || dep == backoff || dep == rt || dep == path {
 					continue
 				}
 				if dep != module && !strings.HasPrefix(dep, module+"/") {

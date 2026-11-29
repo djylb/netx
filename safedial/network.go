@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/netip"
 
+	"github.com/djylb/lifecycle/rt"
 	"github.com/djylb/netx"
 )
 
@@ -16,12 +17,6 @@ import (
 type Network interface {
 	Dial(ctx context.Context, network, address string) (net.Conn, error)
 	Resolve(ctx context.Context, host string) ([]netip.Addr, error)
-}
-
-// NetworkFrom is the optional capability of a Network to dial from a
-// specified local address. The supplied destination is an IP literal.
-type NetworkFrom interface {
-	DialFrom(ctx context.Context, network string, local netip.Addr, address string) (net.Conn, error)
 }
 
 // ErrLocalAddrUnsupported means the configured dialer cannot bind LocalAddr.
@@ -58,7 +53,7 @@ func (d *Dialer) forward(network string) (netx.ContextDialer, error) {
 
 	var dial dialContextFunc
 	if d.Network != nil {
-		n, ok := d.Network.(NetworkFrom)
+		n, ok := d.Network.(rt.DialerFrom)
 		if !ok {
 			return nil, ErrLocalAddrUnsupported
 		}

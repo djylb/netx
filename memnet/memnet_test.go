@@ -13,6 +13,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/djylb/lifecycle/rt"
 	"github.com/djylb/timeshim"
 )
 
@@ -218,6 +219,11 @@ func TestDeadlines(t *testing.T) {
 	}
 }
 
+var (
+	_ rt.DialerFrom = (*Net)(nil)
+	_ rt.DialerFrom = (*Host)(nil)
+)
+
 // DialFrom gives both ends the source host; Dial leaves them "pipe".
 func TestDialFrom(t *testing.T) {
 	n := New()
@@ -300,7 +306,7 @@ func TestDialCancellationReleasesEndpoints(t *testing.T) {
 		defer func() { _ = l.Close() }()
 		ctx, cancel := context.WithCancel(t.Context())
 		done := make(chan error, 1)
-		go func() { _, err := n.DialFrom(ctx, netip.IPv6Loopback(), l.Addr().String()); done <- err }()
+		go func() { _, err := n.DialFrom(ctx, "tcp", netip.IPv6Loopback(), l.Addr().String()); done <- err }()
 		synctest.Wait()
 		cancel()
 		if err := <-done; !errors.Is(err, context.Canceled) {

@@ -26,8 +26,9 @@
 // judge translation addresses also by the IPv4 address they embed.
 //
 // A Dialer can use an injected Network for both resolution and dialing.
-// LocalAddr selects a source address, and Clock controls the stagger
-// between dial attempts.
+// LocalAddr selects a source address. An injected Network must implement
+// [rt.DialerFrom] to use LocalAddr. Clock controls the stagger between dial
+// attempts.
 //
 // For relays that send datagrams to many destinations, such as SOCKS5 UDP
 // associations, WrapPacketConn and WrapAddrPacketConn check the destination
@@ -40,4 +41,6 @@
 // the field says otherwise. A negative timeout means no timeout, as for
 // http.Server.IdleTimeout. Other negative values are an error unless the
 // field gives them a meaning.
+//
+// [rt.DialerFrom]: https://pkg.go.dev/github.com/djylb/lifecycle/rt#DialerFrom
 package safedial
