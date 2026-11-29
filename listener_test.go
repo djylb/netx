@@ -10,6 +10,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/djylb/timeshim"
 )
 
 func TestChanListenerDeliverAndAccept(t *testing.T) {
@@ -459,4 +461,39 @@ func TestTypedNilDelivery(t *testing.T) {
 	if err := (*trackedConn)(nil).Close(); !errors.Is(err, net.ErrClosed) {
 		t.Fatalf("Close = %v", err)
 	}
+}
+
+func TestAcceptBackoffClock(t *testing.T) {
+	clk := timeshim.NewFake(time.Time{})
+	a, b := net.Pipe()
+	defer func() { _, _ = a.Close(), b.Close() }()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	check := func(waits []int) {
+		t.Helper()
+		listener := &failingListener{conn: a}
+		for range len(waits) + 1 {
+			listener.errs = append(listener.errs, tempError{})
+		}
+		done := make(chan error, 1)
+		go func() {
+			c, err := AcceptWithOptions(ctx, listener, WithRelayClock(clk))
+			if err == nil && c != a {
+				err = errors.New("unexpected connection")
+			}
+			done <- err
+		}()
+		for _, d := range waits {
+			at := clk.Now().Add(time.Duration(d) * time.Millisecond)
+			if err := clk.WaitDeadline(ctx, at); err != nil {
+				t.Fatal(err)
+			}
+			clk.AdvanceTo(at)
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	check([]int{1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1000, 1000})
+	check([]int{1})
 }

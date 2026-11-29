@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -172,7 +173,10 @@ type Server struct {
 	life serve.Tracker
 	// udpIdle is the UDPIdleTimeout set by SetUDPIdleTimeout; nil means the
 	// field applies.
-	udpIdle atomic.Pointer[time.Duration]
+	udpIdle         atomic.Pointer[time.Duration]
+	udpRelays       map[*udpRelay]struct{}
+	udpAssociations map[*association]struct{}
+	udpMu           sync.Mutex // serializes timeout changes and UDP registrations
 	// UDPSocket is the client-facing UDP socket shared by all associations,
 	// which the clients are told to send to. Datagrams are routed to an
 	// association by their source, which must have the IP address of its
@@ -306,11 +310,21 @@ type Server struct {
 }
 
 // SetUDPIdleTimeout replaces UDPIdleTimeout while the server runs, with the
-// same meaning of zero and negative values. Associations that start after
-// the call use d; associations already running keep their timeout. It is
-// safe to call concurrently with the serving goroutines.
+// same meaning of zero and negative values. It applies to running and
+// future associations, including those waiting for their first datagram.
+// Active streams are rechecked on the relay's next idle sweep. It is safe
+// to call concurrently with the serving goroutines.
 func (s *Server) SetUDPIdleTimeout(d time.Duration) {
+	s.udpMu.Lock()
+	defer s.udpMu.Unlock()
 	s.udpIdle.Store(&d)
+	idle := s.udpIdleTimeout()
+	for r := range s.udpRelays {
+		r.l.SetIdleTimeout(relayIdleTimeout(idle))
+	}
+	for a := range s.udpAssociations {
+		a.setIdleTimeout(idle)
+	}
 }
 
 // udpIdleTimeout returns the UDP idle timeout in effect for a new

@@ -5,6 +5,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/djylb/lifecycle/backoff"
 	"github.com/djylb/timeshim"
 )
 
@@ -62,27 +63,17 @@ func IsClosed(c <-chan struct{}) bool {
 	}
 }
 
-// Backoff spaces out the retries of a loop whose calls fail, such as the
-// reads of a listener's socket or an Accept: the first failure is retried at
-// once, as a single error such as an ICMP report or an aborted connection
-// concerns that call alone, and failures that persist are retried with a
-// delay that doubles from 1ms up to 1s. Its zero value is ready.
-type Backoff struct {
-	failures int
-	delay    time.Duration
+// NewIOBackoff starts the delayed part of a listener's retry sequence.
+func NewIOBackoff() *backoff.Backoff {
+	return backoff.New(backoff.Config{Initial: time.Millisecond, Max: time.Second, Factor: 2}, nil)
 }
 
-// Reset starts over after a success.
-func (b *Backoff) Reset() { b.failures, b.delay = 0, 0 }
-
-// Wait waits before the retry of a failure and reports whether it did,
-// rather than see done closed first.
-func (b *Backoff) Wait(done <-chan struct{}) bool {
-	if b.failures++; b.failures == 1 {
-		return !IsClosed(done)
+// WaitRetry waits for the next retry or the end of the loop.
+func WaitRetry(done <-chan struct{}, c timeshim.Clock, delay time.Duration) bool {
+	if IsClosed(done) {
+		return false
 	}
-	b.delay = min(max(2*b.delay, time.Millisecond), time.Second)
-	t := time.NewTimer(b.delay)
+	t := timeshim.NewTimer(timeshim.Or(c), delay)
 	defer t.Stop()
 	select {
 	case <-t.C:

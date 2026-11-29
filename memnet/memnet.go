@@ -353,7 +353,7 @@ func (p *packetConn) WriteTo(b []byte, addr net.Addr) (int, error) {
 		dst.deliver(d)
 		return len(b), nil
 	}
-	timer := timeshim.NewTimer(clk, delay)
+	timer := timeshim.NewTimerAt(clk, now.Add(delay))
 	go func() {
 		defer timer.Stop()
 		select {

@@ -33,7 +33,20 @@ func IsAcceptRetryable(err error) bool {
 // such as that of a closed listener, or ctx's error when ctx ends while it
 // waits to retry. ctx does not end a blocked l.Accept; close l for that.
 func Accept(ctx context.Context, l net.Listener) (net.Conn, error) {
-	var backoff clock.Backoff
+	return AcceptWithOptions(ctx, l)
+}
+
+// AcceptWithOptions accepts a connection like Accept. WithRelayClock
+// supplies the clock for backoff waits.
+func AcceptWithOptions(ctx context.Context, l net.Listener, opts ...RelayOption) (net.Conn, error) {
+	var cfg relayOptions
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+	retry := clock.NewIOBackoff()
+	var failures int
 	for {
 		c, err := l.Accept()
 		if err == nil {
@@ -42,7 +55,14 @@ func Accept(ctx context.Context, l net.Listener) (net.Conn, error) {
 		if !IsAcceptRetryable(err) {
 			return nil, err
 		}
-		if !backoff.Wait(ctx.Done()) {
+		if failures == 0 {
+			failures++
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			continue
+		}
+		if !clock.WaitRetry(ctx.Done(), cfg.clock, retry.Next()) {
 			return nil, ctx.Err()
 		}
 	}

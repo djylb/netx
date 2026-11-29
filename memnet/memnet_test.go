@@ -339,3 +339,64 @@ func TestLongTransmission(t *testing.T) {
 		t.Error("overflowed delay delivered datagram immediately")
 	}
 }
+
+type packetStepClock struct {
+	*timeshim.Fake
+	step time.Duration
+}
+
+func (c *packetStepClock) Now() time.Time {
+	now := c.Fake.Now()
+	if step := c.step; step > 0 {
+		c.step = 0
+		c.Advance(step)
+	}
+	return now
+}
+
+func TestPacketDeliveryUsesReservationTime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		clk := &packetStepClock{Fake: timeshim.NewFake(time.Time{})}
+		n := New()
+		n.Clock = clk
+		a, err := n.ListenPacket(t.Context(), "udp", ":0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = a.Close() }()
+		b, err := n.ListenPacket(t.Context(), "udp", ":0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = b.Close() }()
+		n.SetLink(b.LocalAddr().String(), LinkPair{To: Link{Delay: time.Second}})
+		target := clk.Fake.Now().Add(time.Second)
+		clk.step = 300 * time.Millisecond
+		if _, writeErr := a.WriteTo([]byte("packet"), b.LocalAddr()); writeErr != nil {
+			t.Fatal(writeErr)
+		}
+		got := make(chan string, 1)
+		go func() {
+			buf := make([]byte, 16)
+			k, _, _ := b.ReadFrom(buf)
+			got <- string(buf[:k])
+		}()
+		clk.AdvanceTo(target.Add(-time.Nanosecond))
+		synctest.Wait()
+		select {
+		case <-got:
+			t.Fatal("packet arrived early")
+		default:
+		}
+		clk.AdvanceTo(target)
+		synctest.Wait()
+		select {
+		case payload := <-got:
+			if payload != "packet" {
+				t.Fatalf("packet = %q", payload)
+			}
+		default:
+			t.Fatal("packet missed the delivery time")
+		}
+	})
+}

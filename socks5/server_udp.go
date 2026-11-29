@@ -9,6 +9,7 @@ import (
 	"os"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/djylb/netx"
 	"github.com/djylb/netx/internal/dnslookup"
@@ -147,6 +148,7 @@ func ListenAssociationUDP(ctx context.Context, req *Request) (net.PacketConn, er
 // udpRelay routes the datagrams arriving on one socket to the associations of
 // their clients.
 type udpRelay struct {
+	server  *Server
 	l       *udpflow.PacketListener
 	pending map[netip.Addr][]*association // by client IP, until the first datagram; under mu
 	anyPeer *association                  // takes the first source, on its own socket; under mu
@@ -155,19 +157,36 @@ type udpRelay struct {
 }
 
 func (s *Server) newUDPRelay(pc net.PacketConn) *udpRelay {
-	r := &udpRelay{pending: make(map[netip.Addr][]*association)}
+	r := &udpRelay{server: s, pending: make(map[netip.Addr][]*association)}
 	queue := s.UDPQueue
 	if queue <= 0 {
 		queue = DefaultUDPQueue
 	}
+	initial := s.udpIdleTimeout()
 	r.l = udpflow.NewPacketListener(pc,
 		udpflow.WithPacketAcceptFilter(r.expects),
 		udpflow.WithPacketQueue(queue),
-		udpflow.WithPacketIdleTimeout(s.udpIdleTimeout()),
+		udpflow.WithPacketIdleTimeout(relayIdleTimeout(initial)),
 		udpflow.WithPacketClock(s.Clock),
 	)
+	s.udpMu.Lock()
+	if idle := s.udpIdleTimeout(); idle != initial {
+		r.l.SetIdleTimeout(relayIdleTimeout(idle))
+	}
+	if s.udpRelays == nil {
+		s.udpRelays = make(map[*udpRelay]struct{})
+	}
+	s.udpRelays[r] = struct{}{}
+	s.udpMu.Unlock()
 	go r.acceptLoop()
 	return r
+}
+
+func relayIdleTimeout(d time.Duration) time.Duration {
+	if d == netutil.NoTimeout {
+		return 0
+	}
+	return d
 }
 
 // sharedRelay returns the relay of UDPSocket, starting it on first use.
@@ -268,6 +287,7 @@ func (r *udpRelay) match(src netip.AddrPort) *association {
 // added to it, and ends the associations waiting for their first datagram,
 // which could never get one.
 func (r *udpRelay) stop() {
+	r.unregister()
 	r.mu.Lock()
 	r.closed = true
 	var waiting []*association
@@ -327,14 +347,23 @@ func (r *udpRelay) removeLocked(a *association) {
 }
 
 func (r *udpRelay) close() error {
+	r.unregister()
 	r.mu.Lock()
 	r.closed = true
 	r.mu.Unlock()
 	return r.l.Close()
 }
 
+func (r *udpRelay) unregister() {
+	r.server.udpMu.Lock()
+	delete(r.server.udpRelays, r)
+	r.server.udpMu.Unlock()
+}
+
 // association is one UDP ASSOCIATE request.
 type association struct {
+	started   time.Time
+	expires   time.Time      // under mu
 	key       netip.Addr     // the client IP address it is pending under, if known
 	pending   timeshim.Timer // ends an association that never receives a datagram; under mu
 	out       PacketConn
@@ -347,6 +376,7 @@ type association struct {
 	announced netip.AddrPort // the client's announced source, if specific
 	once      sync.Once      // closes done
 	mu        sync.Mutex
+	expired   bool // the pending timer has claimed the association; under mu
 	ownsRelay bool
 	exact     bool // announced is the control connection's address: only it matches
 }
@@ -370,9 +400,14 @@ func (s *Server) associate(ctx context.Context, req *Request) error {
 		return refuse(req, ReplyFor(err), err)
 	}
 	a := &association{s: s, req: req, relay: relay, ownsRelay: owns, out: out, key: key, announced: announced, exact: exact, done: make(chan struct{})}
-	a.mu.Lock()
-	a.pending = timeshim.Or(s.Clock).AfterFunc(s.udpIdleTimeout(), a.close)
-	a.mu.Unlock()
+	a.started = timeshim.Or(s.Clock).Now()
+	s.udpMu.Lock()
+	if s.udpAssociations == nil {
+		s.udpAssociations = make(map[*association]struct{})
+	}
+	s.udpAssociations[a] = struct{}{}
+	a.setIdleTimeout(s.udpIdleTimeout())
+	s.udpMu.Unlock()
 	if !relay.add(a) {
 		// The reason, before a.close closes a relay of its own.
 		err = errUDPIdleBeforeStart
@@ -498,18 +533,55 @@ func isDone(done chan struct{}) bool {
 	}
 }
 
+func (a *association) setIdleTimeout(d time.Duration) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.conn != nil || a.expired || isDone(a.done) {
+		return
+	}
+	if d == netutil.NoTimeout {
+		a.stopPending()
+		return
+	}
+	clock := timeshim.Or(a.s.Clock)
+	a.expires = a.started.Add(d)
+	if a.pending == nil {
+		a.pending = timeshim.AfterFuncAt(clock, a.expires, a.expirePending)
+	} else {
+		timeshim.ResetAt(clock, a.pending, a.expires)
+	}
+}
+
+// stopPending requires a.mu.
+func (a *association) stopPending() {
+	if a.pending != nil {
+		a.pending.Stop()
+		a.pending = nil
+	}
+}
+
+func (a *association) expirePending() {
+	a.mu.Lock()
+	// A callback already queued when the timeout changed can still run.
+	if a.pending == nil || a.expired || a.expires.After(timeshim.Or(a.s.Clock).Now()) {
+		a.mu.Unlock()
+		return
+	}
+	a.expired = true
+	a.mu.Unlock()
+	a.close()
+}
+
 // bind attaches the client's datagram stream and starts relaying.
 func (a *association) bind(c net.Conn) {
 	a.mu.Lock()
-	select {
-	case <-a.done:
+	if isDone(a.done) || a.expired {
 		a.mu.Unlock()
 		_ = c.Close()
 		return
-	default:
 	}
 	a.conn = c
-	a.pending.Stop()
+	a.stopPending()
 	a.mu.Unlock()
 	d := &datagramRelay{stream: c, out: a.out}
 	if a.s.AllowPacket != nil {
@@ -534,9 +606,12 @@ func (a *association) close() {
 	a.once.Do(func() {
 		a.mu.Lock()
 		close(a.done)
-		a.pending.Stop()
+		a.stopPending()
 		conn, control := a.conn, a.control
 		a.mu.Unlock()
+		a.s.udpMu.Lock()
+		delete(a.s.udpAssociations, a)
+		a.s.udpMu.Unlock()
 		if control != nil {
 			_ = control.Close()
 		}

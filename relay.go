@@ -57,6 +57,7 @@ func WithRelayIdleTimeout(d time.Duration) RelayOption {
 
 // WithRelayClock makes the idle timeout of WithRelayIdleTimeout tell the time
 // by c instead of the system clock, such as a timeshim.Fake in tests.
+// AcceptWithOptions uses c for retry delays.
 func WithRelayClock(c timeshim.Clock) RelayOption {
 	return func(o *relayOptions) {
 		o.clock = c

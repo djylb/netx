@@ -80,3 +80,39 @@ func TestIdleEndPreventsStart(t *testing.T) {
 		idle.End()
 	}
 }
+
+type idleStepClock struct {
+	*timeshim.Fake
+	step time.Duration
+}
+
+func (c *idleStepClock) Now() time.Time {
+	now := c.Fake.Now()
+	if step := c.step; step > 0 {
+		c.step = 0
+		c.Advance(step)
+	}
+	return now
+}
+
+func TestIdleResetsAtLastActivity(t *testing.T) {
+	c := &idleStepClock{Fake: timeshim.NewFake(time.Time{})}
+	var idle Idle
+	idle.Init(time.Second, c)
+	defer idle.End()
+	expired := false
+	idle.Start(func() { expired = true })
+	c.Advance(600 * time.Millisecond)
+	idle.Touch()
+	target := c.Now().Add(time.Second)
+	c.step = 300 * time.Millisecond
+	c.Advance(400 * time.Millisecond)
+	c.AdvanceTo(target.Add(-time.Nanosecond))
+	if expired {
+		t.Fatal("idle expired early")
+	}
+	c.AdvanceTo(target)
+	if !expired {
+		t.Fatal("idle missed the deadline based on last activity")
+	}
+}

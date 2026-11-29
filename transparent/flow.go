@@ -160,7 +160,7 @@ func NewFlowListener(c *net.UDPConn, opts ...FlowOption) (*FlowListener, error) 
 		return nil, errors.New("transparent: nil UDP connection")
 	}
 	l := newFlowListener(c, opts)
-	l.wg.Go(l.readLoop)
+	l.wg.Go(func() { l.readLoop(ReadFromUDP) })
 	return l, nil
 }
 
@@ -225,14 +225,16 @@ func (l *FlowListener) Addr() net.Addr {
 	return l.c.LocalAddr()
 }
 
-func (l *FlowListener) readLoop() {
+func (l *FlowListener) readLoop(read func(*net.UDPConn, []byte) (int, PacketInfo, error)) {
 	buf := make([]byte, bufpool.MaxDatagram)
 	done := l.flows.Done()
-	var backoff clock.Backoff
+	retry := clock.NewIOBackoff()
+	var failures int
 	for {
-		n, info, err := ReadFromUDP(l.c, buf)
+		n, info, err := read(l.c, buf)
 		if err == nil {
-			backoff.Reset()
+			failures = 0
+			retry.Reset()
 			l.deliver(buf[:n], info)
 			continue
 		}
@@ -255,7 +257,14 @@ func (l *FlowListener) readLoop() {
 		}
 		// ICMP errors reported on the socket and the like do not end the
 		// loop; errors that persist are retried with a growing delay.
-		if !backoff.Wait(done) {
+		if failures == 0 {
+			failures++
+			if clock.IsClosed(done) {
+				return
+			}
+			continue
+		}
+		if !clock.WaitRetry(done, l.epoch.Clock(), retry.Next()) {
 			return
 		}
 	}

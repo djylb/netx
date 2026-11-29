@@ -919,3 +919,43 @@ func TestPacketListenerWithoutWriteDeadline(t *testing.T) {
 		t.Fatalf("bounded send = %v", err)
 	}
 }
+
+type packetReadScript struct {
+	net.PacketConn
+	reads []error
+}
+
+func (s *packetReadScript) ReadFrom([]byte) (int, net.Addr, error) {
+	if len(s.reads) == 0 {
+		return 0, nil, io.EOF
+	}
+	err := s.reads[0]
+	s.reads = s.reads[1:]
+	return 0, s.LocalAddr(), err
+}
+
+func TestPacketReadBackoffClock(t *testing.T) {
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := timeshim.NewFake(time.Time{})
+	fail := errors.New("receive error")
+	script := &packetReadScript{PacketConn: pc, reads: []error{fail, fail, fail, nil, fail, fail}}
+	l := NewPacketListener(script, WithPacketClock(c))
+	defer func() { _ = l.Close() }()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	for _, wait := range []int{1, 2, 1} {
+		at := c.Now().Add(time.Duration(wait) * time.Millisecond)
+		if waitErr := c.WaitDeadline(ctx, at); waitErr != nil {
+			t.Fatal(waitErr)
+		}
+		c.AdvanceTo(at)
+	}
+	select {
+	case <-l.conns.Done():
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+}

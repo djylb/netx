@@ -53,12 +53,12 @@ func (d *Deadline) Set(t time.Time) {
 		return
 	}
 	clock := timeshim.Or(d.clock)
-	if dur := t.Sub(clock.Now()); dur > 0 {
+	if t.After(clock.Now()) {
 		if closed || d.cancel == nil {
 			d.cancel = make(chan struct{})
 		}
 		cancel := d.cancel
-		d.timer = clock.AfterFunc(dur, func() { close(cancel) })
+		d.timer = timeshim.AfterFuncAt(clock, t, func() { close(cancel) })
 		return
 	}
 	if !closed {

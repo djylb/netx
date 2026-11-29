@@ -63,3 +63,34 @@ func TestDeadlineUsesClock(t *testing.T) {
 		t.Fatal("moving deadline did not expire on the same channel")
 	}
 }
+
+type deadlineStepClock struct {
+	*timeshim.Fake
+	step time.Duration
+}
+
+func (c *deadlineStepClock) Now() time.Time {
+	now := c.Fake.Now()
+	if step := c.step; step > 0 {
+		c.step = 0
+		c.Advance(step)
+	}
+	return now
+}
+
+func TestDeadlineArmsAtTargetAfterClockAdvances(t *testing.T) {
+	c := &deadlineStepClock{Fake: timeshim.NewFake(time.Time{}), step: 400 * time.Millisecond}
+	target := c.Fake.Now().Add(time.Second)
+	d := New(Config{Clock: c})
+	defer d.Stop()
+	d.Set(target)
+	done := d.Done()
+	c.AdvanceTo(target.Add(-time.Nanosecond))
+	if isClosed(done) {
+		t.Fatal("deadline expired early")
+	}
+	c.AdvanceTo(target)
+	if !isClosed(done) {
+		t.Fatal("deadline missed the target")
+	}
+}

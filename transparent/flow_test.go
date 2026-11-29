@@ -510,3 +510,36 @@ func TestReplyLoopClosesFlow(t *testing.T) {
 		}
 	}
 }
+
+func TestFlowReadBackoffClock(t *testing.T) {
+	c := timeshim.NewFake(time.Time{})
+	l := testFlowListener(t, WithFlowClock(c))
+	fail := errors.New("receive error")
+	reads := []error{fail, fail, fail, nil, fail, fail}
+	done := make(chan struct{})
+	l.wg.Go(func() {
+		defer close(done)
+		l.readLoop(func(*net.UDPConn, []byte) (int, PacketInfo, error) {
+			if len(reads) == 0 {
+				return 0, PacketInfo{}, net.ErrClosed
+			}
+			err := reads[0]
+			reads = reads[1:]
+			return 0, PacketInfo{}, err
+		})
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	for _, wait := range []int{1, 2, 1} {
+		at := c.Now().Add(time.Duration(wait) * time.Millisecond)
+		if err := c.WaitDeadline(ctx, at); err != nil {
+			t.Fatal(err)
+		}
+		c.AdvanceTo(at)
+	}
+	select {
+	case <-done:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+}

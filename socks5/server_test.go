@@ -679,3 +679,73 @@ func TestServerNegativeTimeouts(t *testing.T) {
 	defer func() { _ = c.Close() }()
 	assertEcho(t, c, "ping")
 }
+
+func TestServerUDPIdleTimeoutReload(t *testing.T) {
+	for _, name := range []string{"shared", "independent"} {
+		t.Run(name, func(t *testing.T) {
+			clock := timeshim.NewFake(time.Time{})
+			server := &socks5.Server{Clock: clock, UDPIdleTimeout: 20 * time.Second}
+			listen := func(ctx context.Context, _ *socks5.Request) (net.PacketConn, error) {
+				var lc net.ListenConfig
+				return lc.ListenPacket(ctx, "udp", "127.0.0.1:0")
+			}
+			if name == "shared" {
+				pc, err := listen(t.Context(), nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				server.UDPSocket = pc
+			} else {
+				server.ListenUDP = listen
+			}
+			addr := serve(t, server)
+			client := newUDPClient(t)
+			echo := udpEcho(t)
+			active, relay := associate(t, addr, netx.AddrFromNetAddr(client.LocalAddr()))
+			pending, _ := associate(t, addr, netx.Addr{})
+			if got, _ := exchange(t, client, relay, echo, "first"); got != "echo:first" {
+				t.Fatalf("first reply = %q", got)
+			}
+			clock.Advance(5 * time.Second)
+			server.SetUDPIdleTimeout(40 * time.Second)
+			clock.Advance(20 * time.Second)
+			newPending, _ := associate(t, addr, netx.Addr{})
+			if got, _ := exchange(t, client, relay, echo, "extended"); got != "echo:extended" {
+				t.Fatalf("extended reply = %q", got)
+			}
+			// The existing pending association started 25 seconds ago,
+			// while the active and new ones have just seen activity.
+			server.SetUDPIdleTimeout(8 * time.Second)
+			clock.Advance(0)
+			assertClosed := func(c net.Conn) {
+				t.Helper()
+				if err := c.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := c.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+					t.Fatalf("control read = %v, want EOF", err)
+				}
+			}
+			assertClosed(pending)
+			clock.Advance(10 * time.Second)
+			assertClosed(active)
+			assertClosed(newPending)
+
+			// An update concurrent with traffic keeps the relay usable.
+			another := newUDPClient(t)
+			_, otherRelay := associate(t, addr, netx.AddrFromNetAddr(another.LocalAddr()))
+			updated := make(chan struct{})
+			go func() {
+				defer close(updated)
+				for range 8 {
+					server.SetUDPIdleTimeout(-1)
+					server.SetUDPIdleTimeout(8 * time.Second)
+				}
+			}()
+			if got, _ := exchange(t, another, otherRelay, echo, "concurrent"); got != "echo:concurrent" {
+				t.Errorf("concurrent reply = %q", got)
+			}
+			<-updated
+		})
+	}
+}

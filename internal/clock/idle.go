@@ -57,14 +57,17 @@ func (i *Idle) check(expire func()) {
 		i.mu.Unlock()
 		return
 	}
-	left := i.timeout
 	// Load waiting first so that if the final EndWait just decremented
 	// it to zero, the activity load also sees that wait's Touch.
-	if i.waiting.Load() == 0 {
-		left = time.Duration(i.activity.Load() + int64(i.timeout) - i.epoch.Now())
+	if i.waiting.Load() != 0 {
+		i.timer.Reset(i.timeout)
+		i.mu.Unlock()
+		return
 	}
-	if left > 0 {
-		i.timer.Reset(left)
+	clock := i.epoch.Clock()
+	at := i.epoch.base.Add(time.Duration(i.activity.Load())).Add(i.timeout)
+	if at.After(clock.Now()) {
+		timeshim.ResetAt(clock, i.timer, at)
 		i.mu.Unlock()
 		return
 	}

@@ -504,7 +504,8 @@ func newPacketSocket(pc net.PacketConn) packetSocket {
 
 func (l *PacketListener) readLoop(sock *packetSocket) {
 	done := l.conns.Done()
-	var backoff clock.Backoff
+	retry := clock.NewIOBackoff()
+	var failures int
 	// handle handles a read error and reports whether the loop goes on.
 	handle := func(err error) bool {
 		if clock.IsClosed(done) {
@@ -521,7 +522,11 @@ func (l *PacketListener) readLoop(sock *packetSocket) {
 		}
 		// ICMP errors reported on a UDP socket and the like do not end the
 		// loop; errors that persist are retried with a growing delay.
-		return backoff.Wait(done)
+		if failures == 0 {
+			failures++
+			return !clock.IsClosed(done)
+		}
+		return clock.WaitRetry(done, l.epoch.Clock(), retry.Next())
 	}
 	oobSize := 0
 	if sock.pktinfo {
@@ -536,7 +541,8 @@ func (l *PacketListener) readLoop(sock *packetSocket) {
 				}
 				continue
 			}
-			backoff.Reset()
+			failures = 0
+			retry.Reset()
 			for i := range n {
 				p, ap, oob := b.datagram(i)
 				l.deliver(p, netutil.UnmapAddrPort(ap), nil, sock, oob)
@@ -573,7 +579,8 @@ func (l *PacketListener) readLoop(sock *packetSocket) {
 			}
 			continue
 		}
-		backoff.Reset()
+		failures = 0
+		retry.Reset()
 		l.deliver(buf[:min(n, l.opts.maxDatagram)], netutil.UnmapAddrPort(ap), addr, sock, oob[:oobn])
 	}
 }
