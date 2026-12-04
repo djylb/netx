@@ -124,13 +124,13 @@ type prefixPolicy struct {
 
 func newPrefixPolicy(prefixes []netip.Prefix, allow bool) *prefixPolicy {
 	p := &prefixPolicy{allow: allow}
-	var all []netip.Prefix
+	all := make([]netip.Prefix, 0, len(prefixes))
 	for _, prefix := range prefixes {
-		unmapped := netutil.UnmappedPrefixes(prefix)
-		if len(unmapped) == 0 {
+		if prefix = addrclass.CanonicalPrefix(prefix); !prefix.IsValid() {
 			p.invalid = true
+			continue
 		}
-		all = append(all, unmapped...)
+		all = append(all, prefix)
 	}
 	slices.SortFunc(all, func(a, b netip.Prefix) int {
 		return cmp.Or(a.Addr().Compare(b.Addr()), cmp.Compare(a.Bits(), b.Bits()))
@@ -167,17 +167,19 @@ func (p *prefixPolicy) Check(t Target) error {
 	}
 	// Targets come unmapped and without a zone; one made otherwise is
 	// matched as one that comes so.
-	if p.invalid || p.contains(t.Addr.Unmap().WithZone("")) != p.allow {
+	if p.invalid || p.contains(addrclass.CanonicalAddr(t.Addr)) != p.allow {
 		return ErrPrefix
 	}
 	return nil
 }
 
 // AllowPrefixes returns a policy that allows only the addresses in
-// prefixes, and every name. Prefixes are matched against the address as
-// dialed, unmapped, so an IPv4-mapped prefix such as ::ffff:10.0.0.0/104
-// stands for its IPv4 prefix; an address that embeds another, as NAT64 and
-// 6to4 addresses do, matches by its own form alone. An invalid prefix, such
+// prefixes, and every name. Addresses and prefixes are matched in the
+// canonical form of addrclass.CanonicalAddr and addrclass.CanonicalPrefix:
+// an IPv4-mapped prefix such as ::ffff:10.0.0.0/104 stands for its IPv4
+// prefix, and any other IPv6 prefix, ::/0 included, holds IPv6 addresses
+// alone, never IPv4 ones. An address that embeds another, as NAT64 and 6to4
+// addresses do, matches by its own form alone. An invalid prefix, such
 // as the zero netip.Prefix, makes the policy refuse every address, failing
 // closed. Lookups are binary searches that do not allocate.
 func AllowPrefixes(prefixes ...netip.Prefix) Policy { return newPrefixPolicy(prefixes, true) }
@@ -207,8 +209,11 @@ func (e embeddedPolicy) Check(t Target) error {
 // address in its place, and otherwise returns the reason p gives. Range
 // policies such as DenyPrefixes match an address by its own form alone;
 // wrapped, a denied IPv4 range cannot be reached through a translator under
-// an IPv6 spelling. Scope policies need no wrapping, as addrclass.ScopeOf already
-// judges translation addresses by what they embed. A nil p allows every
+// an IPv6 spelling. Scope policies need no wrapping, as addrclass.ScopeOf
+// already judges translation addresses by what they embed. The embedded IPv4
+// address is judged against IPv4 prefixes, so an IPv6-only allow list (such
+// as ::/0) does not admit the NAT64 or 6to4 spellings of an IPv4 address. A
+// nil p allows every
 // target, as All() does.
 func WithEmbeddedIPv4(p Policy) Policy {
 	if p == nil {

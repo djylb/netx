@@ -1,0 +1,54 @@
+# Canonical forms of IP addresses and prefixes for address policies.
+#
+#   prefix   INPUT   CANONICAL   CanonicalPrefix(INPUT) == CANONICAL
+#   addr     INPUT   CANONICAL   CanonicalAddr(INPUT) == CANONICAL
+#   contains PREFIX  ADDR  BOOL  CanonicalPrefix(PREFIX).Contains(CanonicalAddr(ADDR)) == BOOL
+
+prefix 10.0.0.0/8 10.0.0.0/8
+prefix 10.9.9.9/8 10.0.0.0/8
+prefix 0.0.0.0/0 0.0.0.0/0
+prefix 2001:db8::/32 2001:db8::/32
+prefix 2001:db8:1::/32 2001:db8::/32
+prefix ::/0 ::/0
+prefix ::ffff:0:0/96 0.0.0.0/0
+prefix ::ffff:0.0.0.0/96 0.0.0.0/0
+prefix ::ffff:127.0.0.0/104 127.0.0.0/8
+prefix ::ffff:127.1.2.3/104 127.0.0.0/8
+prefix ::ffff:10.1.2.3/128 10.1.2.3/32
+prefix ::ffff:169.254.169.254/120 169.254.169.0/24
+prefix ::ffff:0:0/80 ::/80
+prefix ::ffff:0:0/95 ::fffe:0:0/95
+prefix ::ffff:1.2.3.4/90 ::ffc0:0:0/90
+prefix ::/96 ::/96
+prefix 64:ff9b::/96 64:ff9b::/96
+
+addr 127.0.0.1 127.0.0.1
+addr ::ffff:127.0.0.1 127.0.0.1
+addr ::ffff:169.254.169.254 169.254.169.254
+addr ::1 ::1
+addr ::127.0.0.1 ::7f00:1
+addr fe80::1%eth0 fe80::1
+addr 64:ff9b::808:808 64:ff9b::808:808
+
+contains ::/0 127.0.0.1 false
+contains ::/0 169.254.169.254 false
+contains ::/0 ::ffff:127.0.0.1 false
+contains ::/0 ::1 true
+contains ::/0 2001:db8::1 true
+contains ::/0 fe80::1%eth0 true
+contains ::ffff:0:0/96 127.0.0.1 true
+contains ::ffff:0:0/96 255.255.255.255 true
+contains ::ffff:0:0/96 ::ffff:8.8.8.8 true
+contains ::ffff:0:0/96 2001:db8::1 false
+contains ::ffff:127.0.0.0/104 127.0.0.1 true
+contains ::ffff:127.0.0.0/104 128.0.0.1 false
+contains ::ffff:0:0/80 127.0.0.1 false
+contains ::ffff:0:0/80 ::1 true
+contains ::/80 192.0.2.1 false
+contains 0.0.0.0/0 ::ffff:192.0.2.1 true
+contains 0.0.0.0/0 2001:db8::1 false
+contains 10.0.0.0/8 ::ffff:10.1.2.3 true
+contains ::ffff:10.1.2.3/128 10.1.2.3 true
+contains ::/96 ::127.0.0.1 true
+contains ::/96 127.0.0.1 false
+contains ::ffff:0:0/96 0.0.0.0 true

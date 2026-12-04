@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/djylb/netx/addrclass"
 )
 
 // ErrInvalidPrefix reports an entry of ParsePrefixSet that is neither an IP
@@ -17,9 +19,11 @@ var ErrInvalidPrefix = errors.New("forwarded: invalid prefix")
 // logarithmic in the number of prefixes. The zero PrefixSet and a nil
 // *PrefixSet are empty. It is safe for concurrent use.
 //
-// IPv4 and IPv6 are separate: an IPv4 address is matched against the IPv4
-// prefixes alone, also when it comes IPv4-mapped (::ffff:192.0.2.1), and a
-// prefix inside ::ffff:0:0/96 is taken as the IPv4 prefix it maps, so that
+// Addresses and prefixes are matched in the canonical form of
+// addrclass.CanonicalAddr and addrclass.CanonicalPrefix, which keeps IPv4
+// and IPv6 apart: an IPv4 address is matched against the IPv4 prefixes
+// alone, also when it comes IPv4-mapped (::ffff:192.0.2.1), and a prefix
+// inside ::ffff:0:0/96 is taken as the IPv4 prefix it maps, so that
 // ::ffff:10.0.0.0/104 is 10.0.0.0/8. Zones are ignored.
 type PrefixSet struct {
 	ranges []addrRange // sorted, disjoint and not adjacent
@@ -36,7 +40,7 @@ func NewPrefixSet(prefixes ...netip.Prefix) *PrefixSet {
 	ranges := make([]addrRange, 0, len(prefixes))
 	for _, p := range prefixes {
 		if p.IsValid() {
-			p = NormalizePrefix(p)
+			p = addrclass.CanonicalPrefix(p)
 			ranges = append(ranges, addrRange{lo: p.Addr(), hi: lastAddr(p)})
 		}
 	}
@@ -64,23 +68,6 @@ func NewPrefixSet(prefixes ...netip.Prefix) *PrefixSet {
 	return ps
 }
 
-// NormalizeAddr returns a as a PrefixSet compares it: without a zone, and an
-// IPv4-mapped IPv6 address as IPv4.
-func NormalizeAddr(a netip.Addr) netip.Addr {
-	return a.Unmap().WithZone("")
-}
-
-// NormalizePrefix returns p as a PrefixSet keeps it: masked, and an IPv4-mapped
-// IPv6 prefix of at least 96 bits as IPv4. Shorter IPv4-mapped prefixes,
-// which hold more than IPv4 addresses, stay IPv6.
-func NormalizePrefix(p netip.Prefix) netip.Prefix {
-	addr, bits := p.Addr(), p.Bits()
-	if addr.Is4In6() && bits >= 96 {
-		addr, bits = addr.Unmap(), bits-96
-	}
-	return netip.PrefixFrom(addr, bits).Masked()
-}
-
 // Len returns the number of valid prefixes the set was built from.
 func (ps *PrefixSet) Len() int {
 	if ps == nil {
@@ -91,7 +78,7 @@ func (ps *PrefixSet) Len() int {
 
 // Contains reports whether a is inside one of the prefixes.
 func (ps *PrefixSet) Contains(a netip.Addr) bool {
-	a = NormalizeAddr(a)
+	a = addrclass.CanonicalAddr(a)
 	if ps == nil {
 		return false
 	}

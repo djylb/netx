@@ -278,7 +278,7 @@ func (d *Dialer) DialContext(ctx context.Context, network, address string) (net.
 		return nil, err
 	}
 	if d != nil && d.VerifyRemoteAddr {
-		want := netip.AddrPortFrom(dialed.Addr().Unmap().WithZone(""), dialed.Port())
+		want := netip.AddrPortFrom(addrclass.CanonicalAddr(dialed.Addr()), dialed.Port())
 		if got := netutil.PeerAddrPort(c.RemoteAddr()); got != want {
 			_ = c.Close()
 			t := addrTarget(got.Addr())

@@ -66,7 +66,8 @@ func TestHTTPConnectErrorQuotesStatus(t *testing.T) {
 }
 
 // NO_PROXY prefixes written in IPv4-mapped form match the IPv4 targets they
-// cover, as IPv4-mapped addresses do.
+// cover, as IPv4-mapped addresses do; other IPv6 prefixes match IPv6
+// targets alone.
 func TestNoProxyMappedPrefixes(t *testing.T) {
 	for _, tt := range []struct {
 		entry, target string
@@ -75,7 +76,9 @@ func TestNoProxyMappedPrefixes(t *testing.T) {
 		{"::ffff:10.0.0.0/104", "10.1.2.3:80", true},
 		{"::ffff:10.0.0.0/104", "[::ffff:10.1.2.3]:80", true},
 		{"::ffff:10.0.0.0/104", "11.1.2.3:80", false},
-		{"::/0", "192.0.2.1:80", true},
+		{"::/0", "192.0.2.1:80", false},
+		{"::/0", "[::ffff:127.0.0.1]:80", false},
+		{"::ffff:0:0/80", "192.0.2.1:80", false},
 		{"::/0", "[2001:db8::1]:80", true},
 		{"2001:db8::/32", "192.0.2.1:80", false},
 		{"::ffff:0:0/96", "198.51.100.7:443", true},

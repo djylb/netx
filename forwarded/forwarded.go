@@ -23,6 +23,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/djylb/netx/addrclass"
 )
 
 // Header names the header field that a Resolver reads.
@@ -236,7 +238,7 @@ func (r *Resolver) walkForwarded(c *Client, lines []string) {
 func normAddrPort(ap netip.AddrPort) netip.AddrPort {
 	a := ap.Addr()
 	if a.Is4In6() || a.Zone() != "" {
-		return netip.AddrPortFrom(a.Unmap().WithZone(""), ap.Port())
+		return netip.AddrPortFrom(addrclass.CanonicalAddr(a), ap.Port())
 	}
 	return ap
 }

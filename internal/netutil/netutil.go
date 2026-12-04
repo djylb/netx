@@ -72,25 +72,6 @@ func PeerAddrPort(addr net.Addr) netip.AddrPort {
 	return netip.AddrPortFrom(ap.Addr().Unmap().WithZone(""), ap.Port())
 }
 
-// UnmappedPrefixes returns the prefixes that hold, among unmapped addresses
-// (IPv4 as IPv4), what p holds: an IPv4-mapped prefix as the IPv4 prefix it
-// maps, and an IPv6 prefix that holds all IPv4-mapped addresses, such as
-// ::/0, also as 0.0.0.0/0. p is masked first; an invalid p gives none.
-func UnmappedPrefixes(p netip.Prefix) []netip.Prefix {
-	if p = p.Masked(); !p.IsValid() {
-		return nil
-	}
-	// The IPv4-mapped part of the IPv6 address space.
-	v4InV6 := netip.PrefixFrom(netip.AddrFrom16([16]byte{10: 0xff, 11: 0xff}), 96)
-	switch {
-	case p.Addr().Is4In6() && p.Bits() >= v4InV6.Bits():
-		return []netip.Prefix{netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-v4InV6.Bits())}
-	case p.Addr().Is6() && p.Bits() < v4InV6.Bits() && p.Contains(v4InV6.Addr()):
-		return []netip.Prefix{p, netip.PrefixFrom(netip.IPv4Unspecified(), 0)}
-	}
-	return []netip.Prefix{p}
-}
-
 // SpliceOS reports whether *net.TCPConn moves data with splice(2).
 const SpliceOS = runtime.GOOS == "linux" || runtime.GOOS == "android"
 

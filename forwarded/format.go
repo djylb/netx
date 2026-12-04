@@ -3,6 +3,8 @@ package forwarded
 import (
 	"net/netip"
 	"strconv"
+
+	"github.com/djylb/netx/addrclass"
 )
 
 // AppendXForwardedFor appends to dst the X-Forwarded-For value that a proxy
@@ -15,7 +17,7 @@ func AppendXForwardedFor(dst []byte, prior []string, a netip.Addr) []byte {
 	if !a.IsValid() {
 		return append(dst, "unknown"...)
 	}
-	return a.Unmap().WithZone("").AppendTo(dst)
+	return addrclass.CanonicalAddr(a).AppendTo(dst)
 }
 
 // Element is a Forwarded element (RFC 7239) as a proxy adds it.
@@ -72,7 +74,7 @@ func appendPrior(dst []byte, prior []string) []byte {
 // appendNode appends a node: an IPv4 address alone as a token, anything
 // else quoted.
 func appendNode(dst []byte, ap netip.AddrPort) []byte {
-	a := ap.Addr().Unmap().WithZone("")
+	a := addrclass.CanonicalAddr(ap.Addr())
 	switch {
 	case !a.IsValid():
 		return append(dst, "unknown"...)

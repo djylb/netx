@@ -5,7 +5,7 @@ import (
 	"net/netip"
 	"strings"
 
-	"github.com/djylb/netx/internal/netutil"
+	"github.com/djylb/netx/addrclass"
 )
 
 // NoProxy matches the targets that should bypass a proxy, as listed in a
@@ -47,7 +47,7 @@ func ParseNoProxy(s string) NoProxy {
 			continue
 		}
 		if prefix, err := netip.ParsePrefix(entry); err == nil {
-			np.prefixes = append(np.prefixes, netutil.UnmappedPrefixes(prefix)...)
+			np.prefixes = append(np.prefixes, addrclass.CanonicalPrefix(prefix))
 			continue
 		}
 		host, port := entry, ""
@@ -55,7 +55,7 @@ func ParseNoProxy(s string) NoProxy {
 			host, port = h, p
 		}
 		if ip, err := netip.ParseAddr(unbracket(host)); err == nil {
-			np.ips = append(np.ips, noProxyIP{ip: ip.Unmap().WithZone(""), port: port})
+			np.ips = append(np.ips, noProxyIP{ip: addrclass.CanonicalAddr(ip), port: port})
 			continue
 		}
 		host = strings.TrimPrefix(host, "*")
@@ -88,7 +88,7 @@ func (np NoProxy) Match(address string) bool {
 	}
 	host = strings.TrimSuffix(strings.ToLower(host), ".")
 	if ip, err := netip.ParseAddr(unbracket(host)); err == nil {
-		ip = ip.Unmap().WithZone("")
+		ip = addrclass.CanonicalAddr(ip)
 		for _, prefix := range np.prefixes {
 			if prefix.Contains(ip) {
 				return true

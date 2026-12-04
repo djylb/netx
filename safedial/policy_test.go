@@ -98,9 +98,9 @@ func TestPrefixPolicies(t *testing.T) {
 	if allow.Check(nameT("example.com", 1)) != nil || deny.Check(nameT("example.com", 1)) != nil {
 		t.Error("a prefix policy refused a name")
 	}
-	// ::/0 holds the IPv4-mapped space, so it denies IPv4 too.
-	if err := DenyPrefixes(netip.MustParsePrefix("::/0")).Check(addrT("1.2.3.4", 1)); !errors.Is(err, ErrPrefix) {
-		t.Errorf("DenyPrefixes(::/0) allowed IPv4: %v", err)
+	// ::/0 holds native IPv6 alone, so it neither allows nor denies IPv4.
+	if err := DenyPrefixes(netip.MustParsePrefix("::/0")).Check(addrT("1.2.3.4", 1)); err != nil {
+		t.Errorf("DenyPrefixes(::/0) refused IPv4: %v", err)
 	}
 	// An invalid prefix fails closed.
 	for _, p := range []Policy{AllowPrefixes(netip.Prefix{}), DenyPrefixes(netip.Prefix{})} {
@@ -269,5 +269,44 @@ func TestWithEmbeddedIPv4(t *testing.T) {
 	}
 	if n := testing.AllocsPerRun(100, func() { _ = p.Check(addrT("64:ff9b::808:808", 80)) }); n != 0 {
 		t.Errorf("Check allocates %v times", n)
+	}
+}
+
+// IPv6 prefixes other than IPv4-mapped ones of at least 96 bits hold native
+// IPv6 alone: ::/0 admits no IPv4 address, in either form.
+func TestPrefixPolicyIPv4InIPv6(t *testing.T) {
+	for _, tt := range []struct {
+		prefix, addr string
+		in           bool
+	}{
+		{"::/0", "127.0.0.1", false},
+		{"::/0", "169.254.169.254", false},
+		{"::/0", "::ffff:127.0.0.1", false},
+		{"::/0", "::1", true},
+		{"::/0", "2001:db8::1", true},
+		{"::ffff:0:0/96", "127.0.0.1", true},
+		{"::ffff:0:0/96", "8.8.8.8", true},
+		{"::ffff:0:0/96", "2001:db8::1", false},
+		{"::ffff:127.0.0.0/104", "127.0.0.1", true},
+		{"::ffff:127.0.0.0/104", "127.255.255.255", true},
+		{"::ffff:127.0.0.0/104", "128.0.0.1", false},
+		{"::ffff:0:0/80", "127.0.0.1", false},
+		{"::ffff:0:0/80", "::1", true},
+		{"::ffff:127.1.2.3/104", "127.9.9.9", true}, // unmasked
+		{"::/0", "fe80::1%eth0", true},              // zone ignored
+	} {
+		prefix := netip.MustParsePrefix(tt.prefix)
+		if got := AllowPrefixes(prefix).Check(addrT(tt.addr, 80)) == nil; got != tt.in {
+			t.Errorf("AllowPrefixes(%s) allowed %s = %v, want %v", tt.prefix, tt.addr, got, tt.in)
+		}
+		if got := DenyPrefixes(prefix).Check(addrT(tt.addr, 80)) != nil; got != tt.in {
+			t.Errorf("DenyPrefixes(%s) refused %s = %v, want %v", tt.prefix, tt.addr, got, tt.in)
+		}
+	}
+	d := &Dialer{Policy: AllowPrefixes(netip.MustParsePrefix("::/0"))}
+	for _, s := range []string{"127.0.0.1:80", "169.254.169.254:80", "[::ffff:127.0.0.1]:80"} {
+		if err := d.Check("tcp", netip.MustParseAddrPort(s)); !errors.Is(err, ErrPrefix) {
+			t.Errorf("Dialer with AllowPrefixes(::/0) checked %s: %v, want ErrPrefix", s, err)
+		}
 	}
 }

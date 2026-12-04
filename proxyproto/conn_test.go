@@ -344,6 +344,9 @@ func TestTrustPrefixes(t *testing.T) {
 	if got := TrustPrefixes()(tcp("10.0.0.1", 1)); got != Ignore {
 		t.Fatalf("TrustPrefixes() policy = %d, want Ignore", got)
 	}
+	if got := TrustPrefixes(netip.Prefix{})(tcp("10.0.0.1", 1)); got != Ignore {
+		t.Fatalf("TrustPrefixes(invalid) policy = %d, want Ignore", got)
+	}
 }
 
 // A Listener with the policy of TrustPrefixes passes untrusted peers through
@@ -413,8 +416,8 @@ func TestNewConnNil(t *testing.T) {
 	}
 }
 
-// IPv4-mapped prefixes match IPv4 peers in either form, and IPv6 prefixes
-// match the IPv4-mapped form of IPv4 peers.
+// IPv4-mapped prefixes match IPv4 peers in either form, and other IPv6
+// prefixes match IPv6 peers alone.
 func TestTrustPrefixesMapped(t *testing.T) {
 	for _, tt := range []struct {
 		prefix string
@@ -428,10 +431,11 @@ func TestTrustPrefixesMapped(t *testing.T) {
 		{"::ffff:10.9.9.9/104", "10.1.2.3", Required}, // masked
 		{"10.9.9.9/8", "10.1.2.3", Required},          // masked
 		{"::ffff:0.0.0.0/96", "192.0.2.1", Required},
-		{"::ffff:0:0/80", "192.0.2.1", Required}, // holds every IPv4-mapped address
+		{"::ffff:0:0/80", "192.0.2.1", Ignore}, // native IPv6 only
 		{"2001:db8::/32", "192.0.2.1", Ignore},
-		{"::/0", "192.0.2.1", Required},
-		{"::/80", "192.0.2.1", Required},
+		{"::/0", "192.0.2.1", Ignore},
+		{"::/0", "::ffff:127.0.0.1", Ignore},
+		{"::/80", "192.0.2.1", Ignore},
 		{"::/0", "2001:db8::1", Required},
 		{"10.0.0.0/8", "2001:db8::1", Ignore},
 	} {

@@ -507,3 +507,14 @@ func BenchmarkPrefixSetContains(b *testing.B) {
 		s.Contains(a)
 	}
 }
+
+// NewPrefixSet ignores invalid prefixes.
+func TestNewPrefixSetInvalid(t *testing.T) {
+	s := NewPrefixSet(netip.Prefix{}, netip.MustParsePrefix("10.0.0.0/8"))
+	if !s.Contains(netip.MustParseAddr("10.1.2.3")) || len(s.Prefixes()) != 1 {
+		t.Errorf("set = %v", s.Prefixes())
+	}
+	if e := NewPrefixSet(netip.Prefix{}); !e.IsEmpty() || e.Contains(netip.MustParseAddr("10.1.2.3")) {
+		t.Error("invalid prefix made a non-empty set")
+	}
+}

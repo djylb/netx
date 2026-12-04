@@ -1007,8 +1007,14 @@ loopback and link-local ranges. `addrclass.PrivateRouting` adds multicast,
 IPv4's “this network” and reserved high ranges. These sets match IPv4-mapped
 addresses as IPv4 and ignore zones. Each `Class.Prefixes()` call returns
 an independent slice for building a route table or a destination policy.
-`addrclass.Contains(prefixes, addr)` applies the same address
-normalization to a caller's prefix list.
+`addrclass.Contains(prefixes, addr)` matches a caller's prefix list in
+the same canonical form, the one every prefix matcher in this module uses:
+`addrclass.CanonicalAddr` writes an IPv4-mapped address as IPv4 and drops
+the zone, and `addrclass.CanonicalPrefix` masks a prefix and writes an
+IPv4-mapped prefix of at least 96 bits as its IPv4 prefix
+(`::ffff:127.0.0.0/104` is `127.0.0.0/8`, `::ffff:0:0/96` is `0.0.0.0/0`).
+Every other IPv6 prefix, such as `::/0` or `::ffff:0:0/80`, holds native
+IPv6 addresses only, never IPv4 ones.
 
 ## Clocks
 
@@ -1279,7 +1285,9 @@ func udpBehindProxy(pc net.PacketConn) net.Listener {
   `Optional` or `Ignore`, and `PolicyFor`, when set, picks the policy per
   peer instead. Only trusted peers should be allowed to send a header:
   `PolicyFor: proxyproto.TrustPrefixes(...)` requires one from peers in the
-  given networks and ignores the rest. `NewConn` does the same for one
+  given networks and ignores the rest; peers and prefixes are matched as
+  `addrclass.CanonicalAddr` and `addrclass.CanonicalPrefix` write them, so
+  `::/0` trusts IPv6 peers only. `NewConn` does the same for one
   connection accepted elsewhere, such as a multiplexed stream, and `HeaderOf`
   finds the header beneath wrappers with a `NetConn` method.
 - For streams and `DatagramFirst`, writes do not wait for the header.
@@ -2274,8 +2282,10 @@ func dialVia(ctx context.Context, proxyURL, target string) (net.Conn, error) {
   speaks HTTP or HTTPS, so HTTP clients should use `http.ProxyFromEnvironment`
   for those. `ALL_PROXY` is parsed with `ParseURL`, and targets in `NO_PROXY`
   bypass the proxy: `*`, IP addresses (IPv6 with or without brackets), CIDR
-  ranges, and domain names, which also match their subdomains (a leading `.`
-  or `*.` matches subdomains only). An entry may end in `:port`.
+  ranges (matched as `addrclass.CanonicalPrefix` writes them, so `::/0`
+  matches IPv6 targets only), and domain names, which also match their
+  subdomains (a leading `.` or `*.` matches subdomains only). An entry may
+  end in `:port`.
 - `FromEnvironment` returns the direct dialer when `ALL_PROXY` is unset,
   `FromURL`'s dialer when `NO_PROXY` is empty, and otherwise a
   `*proxydial.Bypass`, whose `Proxy` field holds `FromURL`'s dialer
@@ -2356,9 +2366,10 @@ if errors.As(err, &denied) { // errors.Is(err, safedial.ErrDenied) too
   private, link-local, shared CGNAT, unspecified, multicast, broadcast,
   documentation, benchmarking, reserved, nor NAT64/6to4/Teredo addresses
   embedding them), `AllowScopes`, `DenyScopes`, `AllowPrefixes`,
-  `DenyPrefixes` (binary search over merged prefixes; an invalid prefix fails
-  closed), `AllowPorts`, `DenyPorts`, `AllowPortRange`, `DenyPortRange`,
-  `AllowNames` and `DenyNames` (`example.com` matches it and its subdomains,
+  `DenyPrefixes` (binary search over merged prefixes in the canonical form
+  of `addrclass.CanonicalPrefix`, so `::/0` holds no IPv4 address; an
+  invalid prefix fails closed), `AllowPorts`, `DenyPorts`, `AllowPortRange`,
+  `DenyPortRange`, `AllowNames` and `DenyNames` (`example.com` matches it and its subdomains,
   `*.example.com` only subdomains; internationalised patterns match in
   their punycode form, and a `DenyNames` pattern that is no host name
   refuses every name), `All`/`Any` to combine them, and `WithEmbeddedIPv4`,

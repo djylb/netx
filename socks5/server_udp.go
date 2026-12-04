@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/djylb/netx"
+	"github.com/djylb/netx/addrclass"
 	"github.com/djylb/netx/internal/dnslookup"
 	"github.com/djylb/netx/internal/netutil"
 	"github.com/djylb/netx/udpflow"
@@ -460,7 +461,7 @@ var errNoClientIP = errors.New("socks5: UDP ASSOCIATE: client IP address neither
 // announced the control connection's own IP address.
 func clientSource(req *Request) (key netip.Addr, announced netip.AddrPort, exact bool) {
 	client := netutil.PeerAddrPort(req.Conn.RemoteAddr()).Addr()
-	ip := req.Dst.IP.Unmap().WithZone("")
+	ip := addrclass.CanonicalAddr(req.Dst.IP)
 	switch {
 	case client.IsValid():
 		// Only the control connection's IP address may send: honoring an

@@ -73,3 +73,15 @@ func TestPrefixesAreIndependent(t *testing.T) {
 		t.Fatal("invalid address matched")
 	}
 }
+
+// Class.Contains matches the canonical form of an address against the table
+// as it is, so every table prefix must be canonical already.
+func TestClassPrefixesAreCanonical(t *testing.T) {
+	for _, c := range []Class{Loopback, PrivateLAN, PrivateRouting} {
+		for _, p := range c.Prefixes() {
+			if got := CanonicalPrefix(p); got != p {
+				t.Errorf("class %d prefix %s is not canonical (%s)", c, p, got)
+			}
+		}
+	}
+}

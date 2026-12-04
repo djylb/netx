@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"strconv"
 
+	"github.com/djylb/netx/addrclass"
 	"github.com/djylb/netx/internal/netutil"
 )
 
@@ -48,7 +49,7 @@ func HostAddr(host string, port uint16) Addr {
 
 // AddrFromAddrPort returns the Addr of ap, normalised as described at Addr.
 func AddrFromAddrPort(ap netip.AddrPort) Addr {
-	return Addr{IP: ap.Addr().Unmap().WithZone(""), Port: ap.Port()}
+	return Addr{IP: addrclass.CanonicalAddr(ap.Addr()), Port: ap.Port()}
 }
 
 // ParseAddr parses "host:port", where host is an IP literal, IPv6 in
@@ -64,7 +65,7 @@ func ParseAddr(s string) (Addr, error) {
 		return Addr{}, ErrInvalidAddr
 	}
 	if ip, err := netip.ParseAddr(host); err == nil {
-		return Addr{IP: ip.Unmap().WithZone(""), Port: uint16(port)}, nil
+		return Addr{IP: addrclass.CanonicalAddr(ip), Port: uint16(port)}, nil
 	}
 	if host == "" || len(host) > MaxNameLen {
 		return Addr{}, ErrInvalidAddr
@@ -118,7 +119,7 @@ func (a Addr) IsZero() bool { return a == Addr{} }
 func (a Addr) Host() string {
 	switch {
 	case a.IP.IsValid():
-		return a.IP.Unmap().WithZone("").String()
+		return addrclass.CanonicalAddr(a.IP).String()
 	case a.Name == "":
 		return "0.0.0.0"
 	}

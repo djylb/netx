@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/djylb/netx"
+	"github.com/djylb/netx/addrclass"
 	"github.com/djylb/netx/internal/netutil"
 )
 
@@ -238,7 +239,7 @@ func (d *Dialer) relayAddr(ctx context.Context, ctrl net.Conn, bound netx.Addr) 
 	if resolver == nil {
 		resolver = net.DefaultResolver
 	}
-	ip := bound.IP.Unmap().WithZone("")
+	ip := addrclass.CanonicalAddr(bound.IP)
 	if !ip.IsValid() && bound.Name != "" {
 		var err error
 		if ip, err = lookupFirst(ctx, resolver, "ip", bound.Name); err != nil {

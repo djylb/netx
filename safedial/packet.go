@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/djylb/netx"
+	"github.com/djylb/netx/addrclass"
 	"github.com/djylb/netx/internal/dnslookup"
 	"github.com/djylb/netx/internal/netutil"
 )
@@ -175,7 +176,7 @@ func (w *addrPacketConn) WriteTo(p []byte, dst netx.Addr) (int, error) {
 		if !ip.IsValid() {
 			ip = netip.IPv4Unspecified()
 		}
-		ip = ip.Unmap().WithZone("") // as checked
+		ip = addrclass.CanonicalAddr(ip) // as checked
 		if err := w.g.d.Check(packetNetwork, netip.AddrPortFrom(ip, dst.Port)); err != nil {
 			return 0, err
 		}

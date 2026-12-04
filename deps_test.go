@@ -29,7 +29,7 @@ func TestPackageDependencies(t *testing.T) {
 	type pkgRule struct {
 		pkg  string
 		tls  bool
-		leaf bool // the standard library, internal packages and deadline only
+		leaf bool // the standard library, internal packages, deadline and addrclass only
 	}
 	rules := []pkgRule{
 		{module, false, false},
@@ -120,7 +120,7 @@ func TestPackageDependencies(t *testing.T) {
 			if dep == "crypto/tls" && !rule.tls {
 				t.Errorf("%s links %s", path, dep)
 			}
-			if rule.leaf && dep != module+"/deadline" && (dep == module || strings.HasPrefix(dep, module+"/") && !strings.HasPrefix(dep, internalPrefix)) {
+			if rule.leaf && dep != module+"/deadline" && dep != module+"/addrclass" && (dep == module || strings.HasPrefix(dep, module+"/") && !strings.HasPrefix(dep, internalPrefix)) {
 				t.Errorf("%s depends on %s", path, dep)
 			}
 		}
