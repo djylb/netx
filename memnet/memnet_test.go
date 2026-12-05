@@ -406,3 +406,23 @@ func TestPacketDeliveryUsesReservationTime(t *testing.T) {
 		}
 	})
 }
+
+// A write whose bytes are all queued has succeeded, even when the reader
+// drains them and closes before the writer returns (as on TCP).
+func TestWriteDoneBeforeReaderClose(t *testing.T) {
+	p := make([]byte, streamBuf+1)
+	for range 300 {
+		a, b := Pipe()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_, _ = io.ReadFull(b, make([]byte, len(p)))
+			_ = b.Close()
+		}()
+		if n, err := a.Write(p); n != len(p) || err != nil {
+			t.Fatalf("Write = %d, %v; want %d, nil", n, err, len(p))
+		}
+		<-done
+		_ = a.Close()
+	}
+}

@@ -539,6 +539,11 @@ func (d *streamDir) write(p []byte) (int, error) {
 	for {
 		d.mu.Lock()
 		switch {
+		case n > 0 && n == len(p):
+			// Every byte is queued: the write is done, as on TCP, even
+			// if the reader has drained them and closed since.
+			d.mu.Unlock()
+			return n, nil
 		case d.rst:
 			d.mu.Unlock()
 			return n, errReset
