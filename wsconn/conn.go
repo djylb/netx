@@ -84,7 +84,7 @@ type Conn struct {
 	closeSent       atomic.Bool // set under frameMu, or when Close gave up on it
 	pongPending     atomic.Bool
 	closeQueued     atomic.Uint32 // the reader's close frame for the frameMu holder: code+1, 0 for none
-	closing         atomic.Bool // Close was called
+	closing         atomic.Bool   // Close was called
 	wctrl           [maxHeaderLen + maxControlPayload]byte
 	pongData        [maxControlPayload]byte // under pongMu
 	ctrl            [maxControlPayload]byte
