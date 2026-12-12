@@ -83,6 +83,7 @@ type Conn struct {
 	closed          atomic.Bool
 	closeSent       atomic.Bool // set under frameMu, or when Close gave up on it
 	pongPending     atomic.Bool
+	closeQueued     atomic.Uint32 // the reader's close frame for the frameMu holder: code+1, 0 for none
 	closing         atomic.Bool // Close was called
 	wctrl           [maxHeaderLen + maxControlPayload]byte
 	pongData        [maxControlPayload]byte // under pongMu
@@ -699,7 +700,7 @@ func (c *Conn) peerClose(p []byte) error {
 	if echo == StatusNoStatusReceived {
 		echo = 0
 	}
-	_ = c.sendClose(echo, "", c.closeDeadline())
+	c.replyClose(echo)
 	c.finish()
 	return ce
 }
@@ -727,7 +728,7 @@ func (c *Conn) closeDeadline() time.Time {
 // code.
 func (c *Conn) fail(code StatusCode, err error) error {
 	c.rerr = err
-	_ = c.sendClose(code, "", c.closeDeadline())
+	c.replyClose(code)
 	c.closeConn()
 	return err
 }
@@ -873,6 +874,41 @@ func (c *Conn) sendClose(code StatusCode, reason string, deadline time.Time) err
 	return c.writeControlLocked(opClose, p[:n])
 }
 
+// replyClose is sendClose for the reader, which never waits for frameMu:
+// when a write holds it, the close frame is queued for that writer to send
+// as it lets go, and the write is bounded by the closing handshake's
+// deadline, so that a stalled peer fails it rather than holding the
+// reader, which goes on to end the connection.
+func (c *Conn) replyClose(code StatusCode) {
+	if c.skipClose || c.closeSent.Load() {
+		c.closeSent.Store(true)
+		return
+	}
+	if c.boundWrites(c.closeDeadline()) != nil {
+		return
+	}
+	c.closeQueued.Store(uint32(code) + 1)
+	if c.frameMu.TryLock() {
+		c.unlockFrame()
+	}
+}
+
+// flushCloseLocked sends the close frame queued by the reader, unless one
+// was sent.
+func (c *Conn) flushCloseLocked() {
+	q := c.closeQueued.Swap(0)
+	if q == 0 || c.closeSent.Swap(true) || c.werr != nil {
+		return
+	}
+	var p [2]byte
+	n := 0
+	if code := q - 1; code != 0 {
+		binary.BigEndian.PutUint16(p[:], uint16(code))
+		n = 2
+	}
+	_ = c.writeControlLocked(opClose, p[:n])
+}
+
 // boundWrites brings the write deadline forward to deadline, for the
 // closing handshake.
 func (c *Conn) boundWrites(deadline time.Time) error {
@@ -960,15 +996,18 @@ func (c *Conn) flushPongLocked() {
 	}
 }
 
-// unlockFrame sends a queued pong and unlocks frameMu, and sends a pong
-// queued while it unlocked.
+// unlockFrame sends a queued pong and close frame and unlocks frameMu,
+// and sends those queued while it unlocked.
 func (c *Conn) unlockFrame() {
 	for {
 		if c.pongPending.Load() {
 			c.flushPongLocked()
 		}
+		if c.closeQueued.Load() != 0 {
+			c.flushCloseLocked()
+		}
 		c.frameMu.Unlock()
-		if !c.pongPending.Load() || !c.frameMu.TryLock() {
+		if !c.pongPending.Load() && c.closeQueued.Load() == 0 || !c.frameMu.TryLock() {
 			return
 		}
 	}
