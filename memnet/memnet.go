@@ -685,6 +685,11 @@ func (d *streamDir) read(p []byte) (int, error) {
 		case d.wclosed && d.reachedLocked(d.fin):
 			d.mu.Unlock()
 			return 0, io.EOF
+		case d.wclosed && d.rst:
+			next = d.fin
+			if d.rstAt.Before(next) {
+				next = d.rstAt
+			}
 		case d.wclosed:
 			next = d.fin
 		case d.rst:
