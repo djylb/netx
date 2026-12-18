@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"slices"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -50,8 +51,42 @@ func waitTimer(t *testing.T, c *timeshim.Fake) {
 	}
 }
 
-// A delay holds a write until the clock passes it, in its direction only.
+// A delay holds the bytes, not the write, until it passes, in its
+// direction only.
 func TestLinkDelay(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := New()
+		c, s, addr := pair(t, n, netip.Addr{})
+		n.SetLink(addr, LinkPair{To: Link{Delay: time.Second}})
+		start := time.Now()
+		if _, err := c.Write([]byte("hi")); err != nil {
+			t.Fatal(err)
+		}
+		if d := time.Since(start); d != 0 {
+			t.Fatalf("the write took %v", d)
+		}
+		b := make([]byte, 2)
+		if _, err := io.ReadFull(s, b); err != nil || string(b) != "hi" {
+			t.Fatalf("%q %v", b, err)
+		}
+		if d := time.Since(start); d != time.Second {
+			t.Errorf("arrived after %v", d)
+		}
+		start = time.Now()
+		if _, err := s.Write([]byte("ok")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.ReadFull(c, b); err != nil || string(b) != "ok" {
+			t.Errorf("%q %v", b, err)
+		}
+		if d := time.Since(start); d != 0 {
+			t.Errorf("the undelayed direction took %v", d)
+		}
+	})
+}
+
+// A delay runs on Net.Clock: the bytes arrive when it is advanced.
+func TestLinkDelayClock(t *testing.T) {
 	clk := timeshim.NewFake(time.Unix(0, 0))
 	n := New()
 	n.Clock = clk
@@ -59,49 +94,206 @@ func TestLinkDelay(t *testing.T) {
 	n.SetLink(addr, LinkPair{To: Link{Delay: time.Second}})
 	got := make(chan []byte, 1)
 	go func() { b := make([]byte, 2); _, _ = io.ReadFull(s, b); got <- b }()
-	wrote := make(chan error, 1)
-	go func() { _, err := c.Write([]byte("hi")); wrote <- err }()
+	if _, err := c.Write([]byte("hi")); err != nil {
+		t.Fatal(err)
+	}
 	waitTimer(t, clk)
+	clk.Advance(time.Second - time.Nanosecond)
 	select {
 	case <-got:
 		t.Fatal("delivered before the delay")
 	default:
 	}
-	clk.Advance(time.Second)
-	if err := <-wrote; err != nil {
-		t.Fatal(err)
-	}
+	clk.Advance(time.Nanosecond)
 	if b := <-got; string(b) != "hi" {
 		t.Errorf("%q", b)
 	}
-	go func() { _, _ = s.Write([]byte("ok")) }()
-	b := make([]byte, 2)
-	if _, err := io.ReadFull(c, b); err != nil || string(b) != "ok" {
-		t.Errorf("%q %v", b, err)
-	}
 }
 
-// A rate holds a write for its transmission time.
+// A delayed write returns at once, so a caller may write under a lock that
+// another goroutine waits for: in a synctest bubble the reader's wait still
+// lets time advance. Holding the writer for the delay hung here.
+func TestDelayedWriteUnderLock(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := New()
+		c, s, addr := pair(t, n, netip.Addr{})
+		n.SetLink(addr, LinkPair{To: Link{Delay: time.Second}})
+		start := time.Now()
+		var mu sync.Mutex
+		var wrote bool // under mu
+		locked := make(chan struct{})
+		go func() {
+			mu.Lock()
+			defer mu.Unlock()
+			close(locked)
+			_, err := c.Write([]byte("x"))
+			wrote = err == nil
+		}()
+		<-locked
+		mu.Lock()
+		ok := wrote
+		mu.Unlock()
+		if !ok {
+			t.Fatal("the write failed")
+		}
+		if _, err := io.ReadFull(s, make([]byte, 1)); err != nil {
+			t.Fatal(err)
+		}
+		if d := time.Since(start); d != time.Second {
+			t.Errorf("arrived after %v", d)
+		}
+	})
+}
+
+// A rate serializes the bytes behind each other; the writes do not wait.
 func TestLinkRate(t *testing.T) {
-	clk := timeshim.NewFake(time.Unix(0, 0))
-	n := New()
-	n.Clock = clk
-	c, s, addr := pair(t, n, netip.Addr{})
-	n.SetLink(addr, LinkPair{To: Link{Rate: 1000}})
-	go func() { _, _ = io.Copy(io.Discard, s) }()
-	wrote := make(chan error, 1)
-	go func() { _, err := c.Write(make([]byte, 2000)); wrote <- err }()
-	waitTimer(t, clk)
-	clk.Advance(1999 * time.Millisecond)
-	select {
-	case err := <-wrote:
-		t.Fatalf("written before its transmission time (%v)", err)
-	default:
-	}
-	clk.Advance(time.Millisecond)
-	if err := <-wrote; err != nil {
-		t.Fatal(err)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		n := New()
+		c, s, addr := pair(t, n, netip.Addr{})
+		n.SetLink(addr, LinkPair{To: Link{Rate: 1000}})
+		start := time.Now()
+		if _, err := c.Write(make([]byte, 2000)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.Write(make([]byte, 1000)); err != nil {
+			t.Fatal(err)
+		}
+		if d := time.Since(start); d != 0 {
+			t.Fatalf("the writes took %v", d)
+		}
+		buf := make([]byte, 3000)
+		for _, want := range []struct {
+			n  int
+			at time.Duration
+		}{{2000, 2 * time.Second}, {1000, 3 * time.Second}} {
+			k, err := s.Read(buf)
+			if k != want.n || err != nil || time.Since(start) != want.at {
+				t.Fatalf("read %d, %v after %v; want %d after %v", k, err, time.Since(start), want.n, want.at)
+			}
+		}
+	})
+}
+
+// Bytes arrive in the order they were written, a byte at a time if read so,
+// even when a later write has a shorter delay.
+func TestDelayKeepsOrder(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := New()
+		c, s, addr := pair(t, n, netip.Addr{})
+		n.SetLink(addr, LinkPair{To: Link{Delay: 2 * time.Second}})
+		start := time.Now()
+		_, _ = c.Write([]byte("ab"))
+		time.Sleep(time.Second)
+		_, _ = c.Write([]byte("cd"))
+		n.SetLink(addr, LinkPair{})
+		_, _ = c.Write([]byte("ef"))
+		two, three := 2*time.Second, 3*time.Second
+		for i, want := range []struct {
+			b  byte
+			at time.Duration
+		}{{'a', two}, {'b', two}, {'c', three}, {'d', three}, {'e', three}, {'f', three}} {
+			b := make([]byte, 1)
+			if _, err := s.Read(b); err != nil || b[0] != want.b || time.Since(start) != want.at {
+				t.Fatalf("byte %d: %q %v after %v; want %q after %v", i, b, err, time.Since(start), want.b, want.at)
+			}
+		}
+	})
+}
+
+// CloseWrite sends a FIN that arrives after the bytes before it, and no
+// earlier than the delay when there are none.
+func TestDelayedCloseWrite(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := New()
+		c, s, addr := pair(t, n, netip.Addr{})
+		n.SetLink(addr, LinkPair{To: Link{Delay: time.Second}, From: Link{Delay: time.Second}})
+		start := time.Now()
+		_, _ = c.Write([]byte("data"))
+		_ = c.(interface{ CloseWrite() error }).CloseWrite()
+		_ = s.(interface{ CloseWrite() error }).CloseWrite()
+		b, err := io.ReadAll(s)
+		if err != nil || string(b) != "data" || time.Since(start) != time.Second {
+			t.Fatalf("%q %v after %v", b, err, time.Since(start))
+		}
+		if k, err := c.Read(make([]byte, 1)); k != 0 || err != io.EOF || time.Since(start) != time.Second {
+			t.Fatalf("FIN alone: %d %v after %v", k, err, time.Since(start))
+		}
+	})
+}
+
+// Deadlines end reads that wait for delayed bytes and writes that wait for
+// room in a buffer full of them.
+func TestDelayDeadlines(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := New()
+		c, s, addr := pair(t, n, netip.Addr{})
+		n.SetLink(addr, LinkPair{To: Link{Delay: time.Second}})
+		start := time.Now()
+		_, _ = c.Write([]byte("x"))
+		_ = s.SetReadDeadline(start.Add(time.Second / 2))
+		if _, err := s.Read(make([]byte, 1)); !errors.Is(err, os.ErrDeadlineExceeded) || time.Since(start) != time.Second/2 {
+			t.Fatalf("read: %v after %v", err, time.Since(start))
+		}
+		_ = s.SetReadDeadline(time.Time{})
+		if _, err := s.Read(make([]byte, 1)); err != nil || time.Since(start) != time.Second {
+			t.Fatalf("read: %v after %v", err, time.Since(start))
+		}
+		start = time.Now()
+		_ = c.SetWriteDeadline(start.Add(time.Second / 4))
+		if k, err := c.Write(make([]byte, streamBuf+1)); k != streamBuf || !errors.Is(err, os.ErrDeadlineExceeded) || time.Since(start) != time.Second/4 {
+			t.Fatalf("write: %d %v after %v", k, err, time.Since(start))
+		}
+	})
+}
+
+// Datagrams arrive at their time: those sent together in order, a later
+// one with a shorter delay first; past the queue they are dropped, and
+// Close ends a read that waits for one.
+func TestPacketDelay(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := New()
+		a, err := n.ListenPacket(t.Context(), "udp", "10.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = a.Close() }()
+		b, err := n.ListenPacket(t.Context(), "udp", "10.0.0.2:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		dst := b.LocalAddr()
+		n.SetLink(dst.String(), LinkPair{To: Link{Delay: 2 * time.Second}})
+		start := time.Now()
+		_, _ = a.WriteTo([]byte("slow"), dst)
+		n.SetLink(dst.String(), LinkPair{To: Link{Delay: time.Second}})
+		for i := range packetQueue {
+			_, _ = a.WriteTo([]byte{byte(i)}, dst)
+		}
+		buf := make([]byte, 8)
+		for i := range packetQueue - 1 {
+			k, _, err := b.ReadFrom(buf)
+			if err != nil || k != 1 || buf[0] != byte(i) || time.Since(start) != time.Second {
+				t.Fatalf("datagram %d: %q %v after %v", i, buf[:k], err, time.Since(start))
+			}
+		}
+		k, _, err := b.ReadFrom(buf)
+		if err != nil || string(buf[:k]) != "slow" || time.Since(start) != 2*time.Second {
+			t.Fatalf("%q %v after %v", buf[:k], err, time.Since(start))
+		}
+		_ = b.SetReadDeadline(start.Add(time.Hour))
+		if _, _, err := b.ReadFrom(buf); !errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatalf("a datagram past the queue was kept: %v", err)
+		}
+		_ = b.SetReadDeadline(time.Time{})
+		_, _ = a.WriteTo([]byte("late"), dst)
+		done := make(chan error, 1)
+		go func() { _, _, err := b.ReadFrom(buf); done <- err }()
+		synctest.Wait()
+		_ = b.Close()
+		if err := <-done; !errors.Is(err, net.ErrClosed) {
+			t.Fatalf("read after Close: %v", err)
+		}
+	})
 }
 
 // Turning a link off closes its connections and refuses dials; clearing it
@@ -341,7 +533,11 @@ func TestLongTransmission(t *testing.T) {
 	if _, err = p.WriteTo([]byte("x"), p.LocalAddr()); err != nil {
 		t.Fatal(err)
 	}
-	if len(p.(*packetConn).in) != 0 {
+	pc := p.(*packetConn)
+	pc.mu.Lock()
+	in := slices.Clone(pc.in)
+	pc.mu.Unlock()
+	if len(in) != 1 || !in[0].at.After(clk.Now()) {
 		t.Error("overflowed delay delivered datagram immediately")
 	}
 }

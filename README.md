@@ -2422,6 +2422,11 @@ n.SetLink("10.0.0.1:80", memnet.LinkPair{To: memnet.Link{Delay: 50 * time.Millis
   the source host, with an ephemeral port, on both ends.
 - `SetLink` sets per address and direction a delay, a rate, a datagram loss
   (drawn from `Rand`) or `Off`, which refuses dials, drops datagrams and
-  closes the open connections. Delays and rates run on `Clock`.
+  closes the open connections. Delays and rates run on `Clock` and set when
+  bytes and datagrams arrive: writes return once queued, as on a socket, and
+  reads wait for the arrival, so a write never holds its caller (or a lock
+  it holds) for the link, and a `testing/synctest` bubble can advance time.
+  Stream bytes and FINs arrive in order; a datagram with a shorter delay may
+  overtake earlier ones.
 - `LoopbackUDP` opens a real UDP socket on 127.0.0.1 with an ephemeral port
   that no IPv4 wildcard socket shares.

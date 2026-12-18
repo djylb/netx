@@ -5,20 +5,18 @@ import (
 	"math/bits"
 	"math/rand/v2"
 	"net"
-	"os"
 	"sync"
 	"time"
 
-	"github.com/djylb/netx/internal/clock"
 	"github.com/djylb/timeshim"
 )
 
 // Link describes the properties of traffic in one direction to or from an
 // address of a Net.
 type Link struct {
-	Delay time.Duration // added before every write or datagram
+	Delay time.Duration // time bytes and datagrams take to arrive; writes do not wait for it
 	Loss  float64       // datagram drop probability in [0, 1]; streams stay reliable
-	Rate  int64         // bytes per second; 0 = unlimited
+	Rate  int64         // bytes per second the link serializes; 0 = unlimited
 	Off   bool          // disconnected: dials refused, datagrams dropped, open connections closed
 }
 
@@ -38,8 +36,9 @@ type faults struct {
 
 // SetLink sets the link properties of addr (a listener or packet
 // endpoint); a zero pair clears them. Turning a direction Off closes the
-// open connections to addr. Delays and rates run on n.Clock (a fake clock
-// moves them only when it advances) and losses draw from n.Rand.
+// open connections to addr. A change applies to the bytes and datagrams
+// sent after it. Delays and rates run on n.Clock (a fake clock moves them
+// only when it advances) and losses draw from n.Rand.
 func (n *Net) SetLink(addr string, p LinkPair) {
 	f := &n.faults
 	f.mu.Lock()
@@ -113,7 +112,6 @@ type faultConn struct {
 	addr string
 	to   bool
 	once sync.Once
-	done chan struct{}
 	// local and remote are the addresses of a DialFrom connection (nil:
 	// the halfConn's "pipe").
 	local, remote net.Addr
@@ -135,7 +133,9 @@ func (c *faultConn) RemoteAddr() net.Addr {
 }
 
 func (n *Net) track(c *halfConn, addr string, to bool, local, remote net.Addr, port string) *faultConn {
-	fc := &faultConn{halfConn: c, n: n, addr: addr, to: to, local: local, remote: remote, port: port, done: make(chan struct{})}
+	fc := &faultConn{halfConn: c, n: n, addr: addr, to: to, local: local, remote: remote, port: port}
+	// The bytes this end writes cross its link.
+	c.w.clk, c.w.link = timeshim.Or(n.Clock), fc.link
 	f := &n.faults
 	f.mu.Lock()
 	if f.conns == nil {
@@ -157,32 +157,17 @@ func (c *faultConn) link() Link {
 	return p.From
 }
 
+// Write queues b to arrive after the link's delay and serialization, as
+// a socket does: it waits only while the connection's buffer is full.
 func (c *faultConn) Write(b []byte) (int, error) {
-	l := c.link()
-	if l.Off {
+	if c.link().Off {
 		return 0, net.ErrClosed
-	}
-	if delay := addDelay(l.Delay, transmission(len(b), l.Rate)); delay > 0 {
-		timer := timeshim.NewTimer(timeshim.Or(c.n.Clock), delay)
-		defer timer.Stop()
-		expired := c.w.wdl.Done()
-		if clock.IsClosed(expired) {
-			return 0, os.ErrDeadlineExceeded
-		}
-		select {
-		case <-timer.C:
-		case <-c.done:
-			return 0, net.ErrClosed
-		case <-expired:
-			return 0, os.ErrDeadlineExceeded
-		}
 	}
 	return c.halfConn.Write(b)
 }
 
 func (c *faultConn) Close() error {
 	c.once.Do(func() {
-		close(c.done)
 		if c.port != "" {
 			c.n.mu.Lock()
 			delete(c.n.dialPorts, c.port)
