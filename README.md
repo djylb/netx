@@ -2434,5 +2434,8 @@ n.SetLink("10.0.0.1:80", memnet.LinkPair{To: memnet.Link{Delay: 50 * time.Millis
   earlier ones. A rate is shared by all the streams and datagrams of its
   address and direction. `Off` drops the bytes and datagrams in flight;
   datagrams that have arrived stay to be read.
+- A stream end's `Unsent() (uint64, bool)` reports, like `SIOCOUTQNSD`, the
+  bytes written that the rate of its link has not yet serialized: those
+  queued behind earlier traffic, not those in flight or unread.
 - `LoopbackUDP` opens a real UDP socket on 127.0.0.1 with an ephemeral port
   that no IPv4 wildcard socket shares.

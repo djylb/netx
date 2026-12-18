@@ -174,6 +174,69 @@ func TestLinkRate(t *testing.T) {
 	})
 }
 
+// Unsent counts the bytes queued behind the rate of the link, shared by its
+// streams, as SIOCOUTQNSD does: not those serialized and in flight or
+// unread.
+func TestUnsent(t *testing.T) {
+	type unsentReporter interface{ Unsent() (uint64, bool) }
+	synctest.Test(t, func(t *testing.T) {
+		n := New()
+		l, err := n.Listen(t.Context(), "tcp", "10.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = l.Close() }()
+		addr := l.Addr().String()
+		n.SetLink(addr, LinkPair{To: Link{Rate: 1000, Delay: 5 * time.Second}})
+		var conns [2]net.Conn
+		for i, size := range []int{2000, 1000} {
+			acc := make(chan net.Conn, 1)
+			go func() { s, _ := l.Accept(); acc <- s }()
+			c, err := n.Dial(t.Context(), "tcp", addr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := <-acc
+			t.Cleanup(func() { _, _ = c.Close(), s.Close() })
+			if _, err := c.Write(make([]byte, size)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.Write(make([]byte, 100)); err != nil {
+				t.Fatal(err)
+			}
+			if u, ok := s.(unsentReporter).Unsent(); u != 0 || !ok {
+				t.Errorf("unsent %d, %v without a rate; want 0, true", u, ok)
+			}
+			conns[i] = c
+		}
+		start := time.Now()
+		for _, want := range []struct {
+			at     time.Duration
+			c0, c1 uint64
+		}{
+			{0, 2000, 1000},
+			{500 * time.Millisecond, 1500, 1000},
+			{2500 * time.Millisecond, 0, 500},   // c1 waits behind c0 on the link
+			{2500*time.Millisecond + 1, 0, 500}, // a partial byte is unsent
+			{3 * time.Second, 0, 0},             // serialized, still in flight
+			{9 * time.Second, 0, 0},             // arrived, unread
+		} {
+			time.Sleep(want.at - time.Since(start))
+			for i, w := range []uint64{want.c0, want.c1} {
+				if u, ok := conns[i].(unsentReporter).Unsent(); u != w || !ok {
+					t.Errorf("conn %d after %v: unsent %d, %v; want %d, true", i, want.at, u, ok, w)
+				}
+			}
+		}
+	})
+	a, _ := Pipe()
+	defer func() { _ = a.Close() }()
+	_, _ = a.Write([]byte("x"))
+	if u, ok := a.(unsentReporter).Unsent(); u != 0 || !ok {
+		t.Errorf("pipe unsent %d, %v; want 0, true", u, ok)
+	}
+}
+
 // Bytes arrive in the order they were written, a byte at a time if read so,
 // even when a later write has a shorter delay.
 func TestDelayKeepsOrder(t *testing.T) {

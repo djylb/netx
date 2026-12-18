@@ -523,6 +523,12 @@ func halfPipe() (*halfConn, *halfConn) {
 func (c *halfConn) Read(p []byte) (int, error)  { return c.r.read(p) }
 func (c *halfConn) Write(p []byte) (int, error) { return c.w.write(p) }
 func (c *halfConn) CloseWrite() error           { c.w.closeWrite(); return nil }
+
+// Unsent reports the bytes written that the link has not yet serialized at
+// the rate of its address and direction, as SIOCOUTQNSD reports a
+// socket's: those queued behind the rate, not those in flight or unread.
+// It is always known (ok true) and 0 without a rate.
+func (c *halfConn) Unsent() (n uint64, ok bool) { return c.w.unsent(), true }
 func (c *halfConn) Close() error {
 	if c.linger0.Load() {
 		// The RST goes out behind the bytes in flight; the peer's
@@ -578,35 +584,63 @@ type streamDir struct {
 }
 
 // segment is a run of n queued bytes that arrive at the time at; the zero
-// time is at once.
+// time is at once. A link with a rate serializes them one after another,
+// the last at the time sent (the zero time: at once).
 type segment struct {
-	at time.Time
-	n  int
+	at, sent time.Time
+	rate     int64
+	n        int
 }
 
-// arrivalLocked returns when size bytes sent now arrive (a FIN for 0):
-// after the link serializes them behind the earlier bytes at its rate, and
-// its delay. The zero time is at once.
-func (d *streamDir) arrivalLocked(size int) time.Time {
+// arrivalLocked returns the segment of size bytes sent now (a FIN for 0):
+// they arrive after the link serializes them behind the earlier bytes at
+// its rate, and its delay.
+func (d *streamDir) arrivalLocked(size int) segment {
+	s := segment{n: size}
 	if d.via == nil {
-		return time.Time{}
+		return s
 	}
 	l := d.via.link()
 	if l.Delay <= 0 && l.Rate <= 0 {
-		return time.Time{}
+		return s
 	}
 	now := d.clk.Now()
 	tx := d.via.n.serialize(linkDir{d.via.addr, d.via.to}, now, size, l.Rate)
-	return now.Add(addDelay(tx, l.Delay))
+	if l.Rate > 0 {
+		s.sent, s.rate = now.Add(tx), l.Rate
+	}
+	s.at = now.Add(addDelay(tx, l.Delay))
+	return s
 }
 
 // stampLocked returns when an event sent now behind the queued bytes
 // arrives: a FIN or RST, which never overtakes them.
 func (d *streamDir) stampLocked() time.Time {
-	if at := d.arrivalLocked(0); at.After(d.last) {
+	if at := d.arrivalLocked(0).at; at.After(d.last) {
 		return at
 	}
 	return d.last
+}
+
+// unsent returns how many queued bytes the link has not yet serialized.
+func (d *streamDir) unsent() uint64 {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	var n uint64
+	var now time.Time
+	read := false
+	for _, s := range d.segs {
+		if s.sent.IsZero() {
+			continue
+		}
+		if !read {
+			now, read = d.clk.Now(), true
+		}
+		if left := s.sent.Sub(now); left > 0 {
+			n += min(uint64(s.n), serialized(left, s.rate))
+		}
+	}
+	return n
 }
 
 // reachedLocked reports whether the arrival time at has come; the zero
@@ -733,15 +767,17 @@ func (d *streamDir) write(p []byte) (int, error) {
 		}
 		if free := streamBuf - len(d.buf); free > 0 {
 			k := min(free, len(p)-n)
-			at := d.arrivalLocked(k)
-			if at.After(d.last) {
-				d.last = at
+			s := d.arrivalLocked(k)
+			if s.at.After(d.last) {
+				d.last = s.at
 			}
 			d.buf = append(d.buf, p[n:n+k]...)
-			if last := len(d.segs) - 1; last >= 0 && d.segs[last].at.Equal(at) {
+			// Bytes serialized at once merge with the run before that
+			// arrives with them; serialized bytes keep their own times.
+			if last := len(d.segs) - 1; last >= 0 && s.sent.IsZero() && d.segs[last].sent.IsZero() && d.segs[last].at.Equal(s.at) {
 				d.segs[last].n += k
 			} else {
-				d.segs = append(d.segs, segment{at: at, n: k})
+				d.segs = append(d.segs, s)
 			}
 			n += k
 			d.changed.signal()

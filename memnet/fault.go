@@ -157,6 +157,20 @@ func transmission(size int, rate int64) time.Duration {
 	return time.Duration(min(ns, math.MaxInt64))
 }
 
+// serialized is the number of bytes, rounded up, that a link of the given
+// rate serializes in d.
+func serialized(d time.Duration, rate int64) uint64 {
+	hi, lo := bits.Mul64(uint64(d), uint64(rate))
+	if hi >= uint64(time.Second) {
+		return math.MaxUint64
+	}
+	q, r := bits.Div64(hi, lo, uint64(time.Second))
+	if r != 0 {
+		q++ // q < MaxUint64: q*1s ≤ hi:lo < 2^128
+	}
+	return q
+}
+
 // addDelay combines nonnegative link waits, saturating at the longest timer.
 func addDelay(a, b time.Duration) time.Duration {
 	a, b = max(0, a), max(0, b)
