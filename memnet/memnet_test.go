@@ -418,7 +418,7 @@ func TestLinkRateShared(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer func() { _ = c.Close() }()
+			t.Cleanup(func() { _ = c.Close() })
 			if _, err := c.Write(make([]byte, 1000)); err != nil {
 				t.Fatal(err)
 			}
