@@ -2415,18 +2415,24 @@ n.SetLink("10.0.0.1:80", memnet.LinkPair{To: memnet.Link{Delay: 50 * time.Millis
   `SetLinger(0)` makes `Close` a reset (`ECONNRESET` for the peer), and
   deadlines end blocked calls with `os.ErrDeadlineExceeded`. `Pipe` gives a
   pair without a network.
-- Packet endpoints deliver whole datagrams through bounded queues and drop
-  them when full or when nothing listens, as UDP does.
+- Packet endpoints deliver whole datagrams and drop them when nothing
+  listens or when 256 that have arrived already wait to be read, as UDP
+  does; datagrams in flight take no room.
 - `Dial` to no listener fails with `ECONNREFUSED`.
   `DialFrom(ctx, network, src, addr)` and `From(src)` set
   the source host, with an ephemeral port, on both ends.
 - `SetLink` sets per address and direction a delay, a rate, a datagram loss
   (drawn from `Rand`) or `Off`, which refuses dials, drops datagrams and
   closes the open connections. Delays and rates run on `Clock` and set when
-  bytes and datagrams arrive: writes return once queued, as on a socket, and
-  reads wait for the arrival, so a write never holds its caller (or a lock
-  it holds) for the link, and a `testing/synctest` bubble can advance time.
-  Stream bytes and FINs arrive in order; a datagram with a shorter delay may
-  overtake earlier ones.
+  bytes and datagrams arrive, not how long a write takes: reads wait for the
+  arrival and writes return once queued, as on a socket, so a write never
+  holds its caller (or a lock it holds) for the delay, and a
+  `testing/synctest` bubble can advance time. A stream write blocks only
+  while the bytes in flight and unread fill the 256 KiB window of its
+  direction, like a send window; datagram writes never block. Stream bytes,
+  FINs and RSTs arrive in order; a datagram with a shorter delay may overtake
+  earlier ones. A rate is shared by all the streams and datagrams of its
+  address and direction. `Off` drops the bytes and datagrams in flight;
+  datagrams that have arrived stay to be read.
 - `LoopbackUDP` opens a real UDP socket on 127.0.0.1 with an ephemeral port
   that no IPv4 wildcard socket shares.

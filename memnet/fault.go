@@ -16,8 +16,8 @@ import (
 type Link struct {
 	Delay time.Duration // time bytes and datagrams take to arrive; writes do not wait for it
 	Loss  float64       // datagram drop probability in [0, 1]; streams stay reliable
-	Rate  int64         // bytes per second the link serializes; 0 = unlimited
-	Off   bool          // disconnected: dials refused, datagrams dropped, open connections closed
+	Rate  int64         // bytes per second the link serializes, shared by all traffic in its direction; 0 = unlimited
+	Off   bool          // disconnected: dials refused, open connections closed, datagrams dropped (in flight too)
 }
 
 func (l Link) zero() bool { return l == Link{} }
@@ -32,13 +32,44 @@ type faults struct {
 	mu    sync.Mutex
 	links map[string]LinkPair
 	conns map[string]map[*faultConn]struct{}
+	busy  map[linkDir]time.Time // a link with a rate serializes until then
+}
+
+// linkDir is one direction of the link of an address: to is towards it.
+type linkDir struct {
+	addr string
+	to   bool
+}
+
+// serialize queues size bytes sent at now on the link dir of the given
+// rate, behind the bytes that every stream and datagram sent on it before,
+// and returns how long from now until they are serialized.
+func (n *Net) serialize(dir linkDir, now time.Time, size int, rate int64) time.Duration {
+	if rate <= 0 {
+		return 0
+	}
+	f := &n.faults
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.busy == nil {
+		f.busy = map[linkDir]time.Time{}
+	}
+	next := f.busy[dir]
+	d := reserveLink(now, &next, size, rate)
+	f.busy[dir] = next
+	return d
 }
 
 // SetLink sets the link properties of addr (a listener or packet
 // endpoint); a zero pair clears them. Turning a direction Off closes the
-// open connections to addr. A change applies to the bytes and datagrams
-// sent after it. Delays and rates run on n.Clock (a fake clock moves them
-// only when it advances) and losses draw from n.Rand.
+// open connections to addr. A delay, rate or loss applies to the bytes and
+// datagrams sent after the change. Off cuts what is in flight: it closes
+// both ends of the stream connections to addr, which drops their bytes in
+// flight and unread, and drops the datagrams in flight in the direction it
+// cuts, while those that have arrived stay to be read. A rate counts all the
+// streams and datagrams of its direction together. Delays and rates run on
+// n.Clock (a fake clock moves them only when it advances) and losses draw
+// from n.Rand.
 func (n *Net) SetLink(addr string, p LinkPair) {
 	f := &n.faults
 	f.mu.Lock()
@@ -50,6 +81,12 @@ func (n *Net) SetLink(addr string, p LinkPair) {
 	} else {
 		f.links[addr] = p
 	}
+	if p.To.Rate <= 0 {
+		delete(f.busy, linkDir{addr, true})
+	}
+	if p.From.Rate <= 0 {
+		delete(f.busy, linkDir{addr, false})
+	}
 	var cut []*faultConn
 	if p.To.Off || p.From.Off {
 		for c := range f.conns[addr] {
@@ -59,6 +96,28 @@ func (n *Net) SetLink(addr string, p LinkPair) {
 	f.mu.Unlock()
 	for _, c := range cut {
 		_ = c.Close()
+	}
+	if p.To.Off || p.From.Off {
+		n.dropInFlight(addr, p.To.Off, p.From.Off)
+	}
+}
+
+// dropInFlight drops the datagrams in flight to addr if to, and from it
+// if from.
+func (n *Net) dropInFlight(addr string, to, from bool) {
+	n.mu.Lock()
+	conns := make([]*packetConn, 0, len(n.packets))
+	for _, p := range n.packets {
+		conns = append(conns, p)
+	}
+	n.mu.Unlock()
+	src := ""
+	if from {
+		src = addr
+	}
+	now := timeshim.Or(n.Clock).Now()
+	for _, p := range conns {
+		p.dropInFlight(now, to && p.addr.s == addr, src)
 	}
 }
 
@@ -135,7 +194,7 @@ func (c *faultConn) RemoteAddr() net.Addr {
 func (n *Net) track(c *halfConn, addr string, to bool, local, remote net.Addr, port string) *faultConn {
 	fc := &faultConn{halfConn: c, n: n, addr: addr, to: to, local: local, remote: remote, port: port}
 	// The bytes this end writes cross its link.
-	c.w.clk, c.w.link = timeshim.Or(n.Clock), fc.link
+	c.w.via, c.w.clk = fc, timeshim.Or(n.Clock)
 	f := &n.faults
 	f.mu.Lock()
 	if f.conns == nil {

@@ -31,10 +31,13 @@ import (
 // address.
 //
 // SetLink injects faults per address and direction. A delay or rate sets
-// when bytes and datagrams arrive, not how long a write takes: writes
-// return once queued, as on a socket, and reads wait for the arrival, in
-// order on streams, so a write never blocks for the link while its caller
-// holds a lock. Clock and Rand, when set before the Net is used, drive the
+// when bytes and datagrams arrive, not how long a write takes: reads wait
+// for the arrival, in order on streams, and writes return once queued, as
+// on a socket. A stream write blocks only while the bytes in flight and
+// unread fill the 256 KiB window of its direction, like a send window,
+// never for the delay itself; datagram writes never block. A FIN or an RST
+// (Close after SetLinger(0)) arrives behind the bytes before it; the end
+// that sends an RST fails at once. Clock and Rand, when set before the Net is used, drive the
 // delays and losses; deadlines are wall-clock times, as on sockets. All
 // methods are safe for concurrent use.
 type Net struct {
@@ -278,8 +281,9 @@ func (l *listener) Close() error {
 
 func (l *listener) Addr() net.Addr { return l.addr }
 
-// packetQueue is the most datagrams in flight to an endpoint and queued
-// there; more are dropped, as a full socket buffer drops them.
+// packetQueue is the most datagrams that have arrived at an endpoint and
+// wait to be read; more are dropped on arrival, as a full socket buffer
+// drops them. Datagrams in flight take no room.
 const packetQueue = 256
 
 type datagram struct {
@@ -295,12 +299,39 @@ type packetConn struct {
 	done chan struct{} // closed under mu
 
 	mu      sync.Mutex
-	in      []datagram // in flight and arrived, by arrival time; under mu
+	in      []datagram // arrived, then in flight, by arrival time; under mu
+	arrived int        // the first datagrams of in that have arrived; under mu
 	changed notify     // under mu
 
-	// Under n.mu: the links serialize earlier datagrams until then.
-	nextIn, nextOut time.Time
-	rdl, wdl        deadline.Deadline
+	rdl, wdl deadline.Deadline
+}
+
+// admitLocked takes the datagrams that have arrived by now into the
+// receive queue, in arrival order, dropping those that find it full.
+func (p *packetConn) admitLocked(now time.Time) {
+	j := p.arrived
+	for j < len(p.in) && !now.Before(p.in[j].at) {
+		j++
+	}
+	keep := min(j, packetQueue)
+	p.in = slices.Delete(p.in, keep, j)
+	p.arrived = keep
+}
+
+// dropInFlight drops the datagrams in flight whose links are cut: those to
+// it if to, those from the address from if not empty.
+func (p *packetConn) dropInFlight(now time.Time, to bool, from string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.admitLocked(now)
+	kept := p.in[:p.arrived]
+	for _, d := range p.in[p.arrived:] {
+		if !to && (from == "" || d.from.String() != from) {
+			kept = append(kept, d)
+		}
+	}
+	clear(p.in[len(kept):])
+	p.in = kept
 }
 
 func (p *packetConn) ReadFrom(b []byte) (int, net.Addr, error) {
@@ -317,15 +348,17 @@ func (p *packetConn) ReadFrom(b []byte) (int, net.Addr, error) {
 			return 0, nil, os.ErrDeadlineExceeded
 		}
 		var next time.Time
-		if len(p.in) > 0 {
+		p.admitLocked(clk.Now())
+		if p.arrived > 0 {
 			d := p.in[0]
-			if !clk.Now().Before(d.at) {
-				p.in[0] = datagram{}
-				p.in = p.in[1:]
-				p.mu.Unlock()
-				return copy(b, d.b), d.from, nil
-			}
-			next = d.at
+			p.in[0] = datagram{}
+			p.in = p.in[1:]
+			p.arrived--
+			p.mu.Unlock()
+			return copy(b, d.b), d.from, nil
+		}
+		if len(p.in) > 0 {
+			next = p.in[0].at
 		}
 		changed := p.changed.wait()
 		p.mu.Unlock()
@@ -364,14 +397,13 @@ func (p *packetConn) WriteTo(b []byte, addr net.Addr) (int, error) {
 	}
 	dst.mu.Lock()
 	defer dst.mu.Unlock()
-	if clock.IsClosed(dst.done) || len(dst.in) >= packetQueue {
+	if clock.IsClosed(dst.done) {
 		return len(b), nil
 	}
 	now := timeshim.Or(p.n.Clock).Now()
-	p.n.mu.Lock()
-	tx := reserveLink(now, &dst.nextIn, len(b), to.Rate)
-	out := reserveLink(now, &p.nextOut, len(b), from.Rate)
-	p.n.mu.Unlock()
+	dst.admitLocked(now)
+	tx := p.n.serialize(linkDir{name, true}, now, len(b), to.Rate)
+	out := p.n.serialize(linkDir{p.addr.s, false}, now, len(b), from.Rate)
 	d := datagram{at: now.Add(addDelay(max(tx, out), addDelay(to.Delay, from.Delay))), b: slices.Clone(b), from: p.addr}
 	// A datagram overtakes those that arrive later, as on a network; at
 	// the same time they keep the order they were sent in.
@@ -380,6 +412,7 @@ func (p *packetConn) WriteTo(b []byte, addr net.Addr) (int, error) {
 		i--
 	}
 	dst.in = slices.Insert(dst.in, i, d)
+	dst.admitLocked(now) // undelayed: it may find the queue full
 	dst.changed.signal()
 	return len(b), nil
 }
@@ -402,7 +435,7 @@ func (p *packetConn) Close() error {
 	p.once.Do(func() {
 		p.mu.Lock()
 		close(p.done)
-		p.in = nil
+		p.in, p.arrived = nil, 0
 		p.changed.signal()
 		p.mu.Unlock()
 		p.rdl.Stop()
@@ -492,8 +525,9 @@ func (c *halfConn) Write(p []byte) (int, error) { return c.w.write(p) }
 func (c *halfConn) CloseWrite() error           { c.w.closeWrite(); return nil }
 func (c *halfConn) Close() error {
 	if c.linger0.Load() {
-		c.w.reset()
-		c.r.reset()
+		// The RST goes out behind the bytes in flight; the peer's
+		// writes fail once it arrives.
+		c.r.resetAt(c.w.reset())
 	}
 	c.w.closeWrite()
 	c.r.closeRead()
@@ -528,18 +562,19 @@ type streamDir struct {
 	mu       sync.Mutex
 	buf      []byte    // in flight and arrived, in order
 	segs     []segment // the runs of buf by arrival time, covering it
+	last     time.Time // the latest arrival of the bytes queued so far
 	fin      time.Time // when the FIN arrives, once wclosed
+	rstAt    time.Time // when the RST arrives, once rst
 	wclosed  bool      // FIN: the reader gets EOF once drained
-	rst      bool      // RST: both ends fail at once, the bytes dropped
+	rst      bool      // RST: once it arrives, reads fail when drained and writes at once
 	rclosed  bool      // the reader closed: writes fail
 	changed  notify
 	rdl, wdl deadline.Deadline
 
-	// The link of a connection of a Net, set before use; nil on a Pipe,
-	// whose bytes arrive at once.
-	clk  timeshim.Clock
-	link func() Link
-	next time.Time // under mu: the link serializes earlier bytes until then
+	// The connection of a Net whose link the bytes cross and its clock,
+	// set before use; nil on a Pipe, whose bytes arrive at once.
+	via *faultConn
+	clk timeshim.Clock
 }
 
 // segment is a run of n queued bytes that arrive at the time at; the zero
@@ -553,15 +588,31 @@ type segment struct {
 // after the link serializes them behind the earlier bytes at its rate, and
 // its delay. The zero time is at once.
 func (d *streamDir) arrivalLocked(size int) time.Time {
-	if d.link == nil {
+	if d.via == nil {
 		return time.Time{}
 	}
-	l := d.link()
+	l := d.via.link()
 	if l.Delay <= 0 && l.Rate <= 0 {
 		return time.Time{}
 	}
 	now := d.clk.Now()
-	return now.Add(addDelay(reserveLink(now, &d.next, size, l.Rate), l.Delay))
+	tx := d.via.n.serialize(linkDir{d.via.addr, d.via.to}, now, size, l.Rate)
+	return now.Add(addDelay(tx, l.Delay))
+}
+
+// stampLocked returns when an event sent now behind the queued bytes
+// arrives: a FIN or RST, which never overtakes them.
+func (d *streamDir) stampLocked() time.Time {
+	if at := d.arrivalLocked(0); at.After(d.last) {
+		return at
+	}
+	return d.last
+}
+
+// reachedLocked reports whether the arrival time at has come; the zero
+// time always has.
+func (d *streamDir) reachedLocked(at time.Time) bool {
+	return at.IsZero() || !d.clk.Now().Before(at)
 }
 
 // arrivedLocked returns how many of the first limit queued bytes have
@@ -606,12 +657,15 @@ func (d *streamDir) read(p []byte) (int, error) {
 		d.mu.Lock()
 		var next time.Time
 		switch {
-		case d.rst:
+		case d.rclosed && d.rst:
 			d.mu.Unlock()
 			return 0, errReset
 		case d.rclosed:
 			d.mu.Unlock()
 			return 0, io.ErrClosedPipe
+		case d.rst && len(d.buf) == 0 && d.reachedLocked(d.rstAt):
+			d.mu.Unlock()
+			return 0, errReset
 		case d.rdl.Err() != nil:
 			d.mu.Unlock()
 			return 0, os.ErrDeadlineExceeded
@@ -628,12 +682,13 @@ func (d *streamDir) read(p []byte) (int, error) {
 				d.mu.Unlock()
 				return n, nil
 			}
+		case d.wclosed && d.reachedLocked(d.fin):
+			d.mu.Unlock()
+			return 0, io.EOF
 		case d.wclosed:
-			if d.fin.IsZero() || !d.clk.Now().Before(d.fin) {
-				d.mu.Unlock()
-				return 0, io.EOF
-			}
 			next = d.fin
+		case d.rst:
+			next = d.rstAt
 		}
 		ch := d.changed.wait()
 		d.mu.Unlock()
@@ -655,7 +710,7 @@ func (d *streamDir) write(p []byte) (int, error) {
 			// if the reader has drained them and closed since.
 			d.mu.Unlock()
 			return n, nil
-		case d.rst:
+		case d.rst && d.reachedLocked(d.rstAt):
 			d.mu.Unlock()
 			return n, errReset
 		case d.wclosed:
@@ -674,6 +729,9 @@ func (d *streamDir) write(p []byte) (int, error) {
 		if free := streamBuf - len(d.buf); free > 0 {
 			k := min(free, len(p)-n)
 			at := d.arrivalLocked(k)
+			if at.After(d.last) {
+				d.last = at
+			}
 			d.buf = append(d.buf, p[n:n+k]...)
 			if last := len(d.segs) - 1; last >= 0 && d.segs[last].at.Equal(at) {
 				d.segs[last].n += k
@@ -700,22 +758,36 @@ func (d *streamDir) closeWrite() {
 	d.mu.Lock()
 	if !d.wclosed {
 		d.wclosed = true
-		d.fin = d.arrivalLocked(0)
+		d.fin = d.stampLocked()
 		d.wdl.Stop()
 		d.changed.signal()
 	}
 	d.mu.Unlock()
 }
 
-// reset is an RST: the queued bytes are dropped, every read and write
-// of both ends fails with errReset.
-func (d *streamDir) reset() {
+// reset sends an RST behind the queued bytes and returns when it arrives.
+func (d *streamDir) reset() time.Time {
 	d.mu.Lock()
+	defer d.mu.Unlock()
 	if !d.rst {
-		d.rst, d.buf, d.segs = true, nil, nil
-		d.changed.signal()
+		d.resetLocked(d.stampLocked())
 	}
-	d.mu.Unlock()
+	return d.rstAt
+}
+
+// resetAt marks an RST that arrives at the time at (the zero time: at
+// once): from then writes fail with errReset, and reads too once drained.
+func (d *streamDir) resetAt(at time.Time) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !d.rst {
+		d.resetLocked(at)
+	}
+}
+
+func (d *streamDir) resetLocked(at time.Time) {
+	d.rst, d.rstAt = true, at
+	d.changed.signal()
 }
 
 func (d *streamDir) closeRead() {

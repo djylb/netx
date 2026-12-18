@@ -247,30 +247,21 @@ func TestDelayDeadlines(t *testing.T) {
 }
 
 // Datagrams arrive at their time: those sent together in order, a later
-// one with a shorter delay first; past the queue they are dropped, and
-// Close ends a read that waits for one.
+// one with a shorter delay first. Those that find the receive queue full on
+// arrival are dropped, and Close ends a read that waits for one.
 func TestPacketDelay(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		n := New()
-		a, err := n.ListenPacket(t.Context(), "udp", "10.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() { _ = a.Close() }()
-		b, err := n.ListenPacket(t.Context(), "udp", "10.0.0.2:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		dst := b.LocalAddr()
+		a, b, dst := packetPair(t, n)
 		n.SetLink(dst.String(), LinkPair{To: Link{Delay: 2 * time.Second}})
 		start := time.Now()
 		_, _ = a.WriteTo([]byte("slow"), dst)
 		n.SetLink(dst.String(), LinkPair{To: Link{Delay: time.Second}})
-		for i := range packetQueue {
+		for i := range 3 {
 			_, _ = a.WriteTo([]byte{byte(i)}, dst)
 		}
 		buf := make([]byte, 8)
-		for i := range packetQueue - 1 {
+		for i := range 3 {
 			k, _, err := b.ReadFrom(buf)
 			if err != nil || k != 1 || buf[0] != byte(i) || time.Since(start) != time.Second {
 				t.Fatalf("datagram %d: %q %v after %v", i, buf[:k], err, time.Since(start))
@@ -280,9 +271,18 @@ func TestPacketDelay(t *testing.T) {
 		if err != nil || string(buf[:k]) != "slow" || time.Since(start) != 2*time.Second {
 			t.Fatalf("%q %v after %v", buf[:k], err, time.Since(start))
 		}
-		_ = b.SetReadDeadline(start.Add(time.Hour))
+		for i := range packetQueue + 1 {
+			_, _ = a.WriteTo([]byte{byte(i)}, dst)
+		}
+		time.Sleep(2 * time.Second)
+		for i := range packetQueue {
+			if k, _, err := b.ReadFrom(buf); err != nil || k != 1 || buf[0] != byte(i) {
+				t.Fatalf("queued datagram %d: %q %v", i, buf[:k], err)
+			}
+		}
+		_ = b.SetReadDeadline(time.Now().Add(time.Hour))
 		if _, _, err := b.ReadFrom(buf); !errors.Is(err, os.ErrDeadlineExceeded) {
-			t.Fatalf("a datagram past the queue was kept: %v", err)
+			t.Fatalf("a datagram that found the queue full was kept: %v", err)
 		}
 		_ = b.SetReadDeadline(time.Time{})
 		_, _ = a.WriteTo([]byte("late"), dst)
@@ -292,6 +292,140 @@ func TestPacketDelay(t *testing.T) {
 		_ = b.Close()
 		if err := <-done; !errors.Is(err, net.ErrClosed) {
 			t.Fatalf("read after Close: %v", err)
+		}
+	})
+}
+
+// packetPair opens two packet endpoints, a sending to b at dst; b is closed
+// by the caller or at the end of the test.
+func packetPair(t *testing.T, n *Net) (net.PacketConn, net.PacketConn, net.Addr) {
+	t.Helper()
+	a, err := n.ListenPacket(t.Context(), "udp", "10.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := n.ListenPacket(t.Context(), "udp", "10.0.0.2:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = a.Close(), b.Close() })
+	return a, b, b.LocalAddr()
+}
+
+// Datagrams in flight take no room in the receive queue: a long delay
+// with a steady sender and a prompt reader drops nothing.
+func TestPacketDelayInFlight(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := New()
+		a, b, dst := packetPair(t, n)
+		n.SetLink(dst.String(), LinkPair{To: Link{Delay: 10 * time.Second}})
+		const count = 3000 // 1000 in flight at once, four queues' worth
+		go func() {
+			for i := range count {
+				_, _ = a.WriteTo([]byte{byte(i >> 8), byte(i)}, dst)
+				time.Sleep(10 * time.Millisecond)
+			}
+		}()
+		buf := make([]byte, 2)
+		for i := range count {
+			if k, _, err := b.ReadFrom(buf); err != nil || k != 2 || int(buf[0])<<8|int(buf[1]) != i {
+				t.Fatalf("datagram %d: %x %v", i, buf[:k], err)
+			}
+		}
+	})
+}
+
+// Turning a link Off drops the datagrams in flight on it; those that have
+// arrived stay to be read.
+func TestPacketOffDropsInFlight(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := New()
+		a, b, dst := packetPair(t, n)
+		n.SetLink(dst.String(), LinkPair{To: Link{Delay: time.Second}})
+		_, _ = a.WriteTo([]byte("kept"), dst)
+		time.Sleep(time.Second)
+		_, _ = a.WriteTo([]byte("lost"), dst)
+		time.Sleep(time.Second / 2)
+		n.SetLink(dst.String(), LinkPair{To: Link{Off: true}})
+		n.SetLink(dst.String(), LinkPair{})
+		buf := make([]byte, 8)
+		if k, _, err := b.ReadFrom(buf); err != nil || string(buf[:k]) != "kept" {
+			t.Fatalf("%q %v", buf[:k], err)
+		}
+		_ = b.SetReadDeadline(time.Now().Add(time.Hour))
+		if k, _, err := b.ReadFrom(buf); !errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatalf("a datagram in flight over a cut link arrived: %q %v", buf[:k], err)
+		}
+	})
+}
+
+// An RST goes out behind the bytes in flight: the peer reads them, then
+// fails with ECONNRESET once it arrives, reading and writing; the end that
+// reset fails at once.
+func TestDelayedReset(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := New()
+		c, s, addr := pair(t, n, netip.Addr{})
+		n.SetLink(addr, LinkPair{To: Link{Delay: time.Second}})
+		start := time.Now()
+		_, _ = c.Write([]byte("data"))
+		_ = c.(interface{ SetLinger(sec int) error }).SetLinger(0)
+		_ = c.Close()
+		if _, err := c.Read(make([]byte, 1)); !errors.Is(err, errCodeReset) || time.Since(start) != 0 {
+			t.Fatalf("local read after the reset: %v after %v", err, time.Since(start))
+		}
+		b := make([]byte, 8)
+		if k, err := s.Read(b); err != nil || string(b[:k]) != "data" || time.Since(start) != time.Second {
+			t.Fatalf("%q %v after %v", b[:k], err, time.Since(start))
+		}
+		if _, err := s.Read(b); !errors.Is(err, errCodeReset) || time.Since(start) != time.Second {
+			t.Fatalf("read after the data: %v after %v", err, time.Since(start))
+		}
+		if _, err := s.Write([]byte("x")); !errors.Is(err, errCodeReset) {
+			t.Fatalf("write after the reset arrived: %v", err)
+		}
+	})
+}
+
+// A rate is shared by the streams that cross the link in one direction.
+func TestLinkRateShared(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := New()
+		l, err := n.Listen(t.Context(), "tcp", "10.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = l.Close() }()
+		addr := l.Addr().String()
+		n.SetLink(addr, LinkPair{To: Link{Rate: 1000}})
+		start := time.Now()
+		arrived := make(chan time.Duration, 2)
+		for range 2 {
+			go func() {
+				s, err := l.Accept()
+				if err != nil {
+					arrived <- -1
+					return
+				}
+				defer func() { _ = s.Close() }()
+				if _, err := io.ReadFull(s, make([]byte, 1000)); err != nil {
+					arrived <- -1
+					return
+				}
+				arrived <- time.Since(start)
+			}()
+			c, err := n.Dial(t.Context(), "tcp", addr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = c.Close() }()
+			if _, err := c.Write(make([]byte, 1000)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		first, second := <-arrived, <-arrived
+		if first != time.Second || second != 2*time.Second {
+			t.Errorf("arrived after %v and %v; want 1s and 2s", first, second)
 		}
 	})
 }
