@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"math"
 	"math/rand/v2"
 	"net"
 	"net/netip"
@@ -234,6 +235,17 @@ func TestUnsent(t *testing.T) {
 	_, _ = a.Write([]byte("x"))
 	if u, ok := a.(unsentReporter).Unsent(); u != 0 || !ok {
 		t.Errorf("pipe unsent %d, %v; want 0, true", u, ok)
+	}
+}
+
+// serialized rounds up without wrapping at the largest count.
+func TestSerializedMax(t *testing.T) {
+	// d·rate = 5^9·(2^73-1) = (2^64-1)·1s + a remainder.
+	if n := serialized(1953125*439*2298041, 9361973132609); n != math.MaxUint64 {
+		t.Errorf("serialized %d; want MaxUint64", n)
+	}
+	if n := serialized(time.Second+1, 1000); n != 1001 {
+		t.Errorf("serialized %d; want 1001", n)
 	}
 }
 

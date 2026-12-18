@@ -165,8 +165,8 @@ func serialized(d time.Duration, rate int64) uint64 {
 		return math.MaxUint64
 	}
 	q, r := bits.Div64(hi, lo, uint64(time.Second))
-	if r != 0 {
-		q++ // q < MaxUint64: q*1s ≤ hi:lo < 2^128
+	if r != 0 && q < math.MaxUint64 {
+		q++
 	}
 	return q
 }
