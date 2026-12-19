@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net"
 	"os"
+	"sync/atomic"
 	"time"
 )
 
@@ -31,4 +32,24 @@ func Timeout(d, def time.Duration) time.Duration {
 		return NoTimeout
 	}
 	return d
+}
+
+// LiveTimeout is a timeout setting that may be replaced while a server runs:
+// the server's field applies until the first Set. The zero value is ready to
+// use, and it is safe for concurrent use.
+type LiveTimeout struct {
+	set atomic.Pointer[time.Duration]
+}
+
+// Set replaces the setting; zero and negative values mean what they mean to
+// Timeout.
+func (t *LiveTimeout) Set(d time.Duration) { t.set.Store(&d) }
+
+// Get returns the timeout in effect, where field is the server's field and
+// def its default.
+func (t *LiveTimeout) Get(field, def time.Duration) time.Duration {
+	if d := t.set.Load(); d != nil {
+		field = *d
+	}
+	return Timeout(field, def)
 }

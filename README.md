@@ -1702,6 +1702,9 @@ func runSOCKS(ln net.Listener, udp net.PacketConn) error {
   served, including UDP control connections, then calls `Close`; when ctx
   ends first, `Close` ends the rest. `ActiveConns` reports how many
   connections `Serve` and `ServeConn` are serving.
+- `SetHandshakeTimeout` and `SetUDPIdleTimeout` change those timeouts while
+  the server runs: the first for the handshakes that start afterwards, the
+  second also for running associations.
 - The server runs over any `net.Conn`. For SOCKS over TLS, serve
   `tls.NewListener(ln, cfg)`: the TLS handshake happens within
   `HandshakeTimeout`. UDP ASSOCIATE then has a TLS control connection, and its
@@ -1869,6 +1872,8 @@ func runHTTPProxy(ln net.Listener) error {
   reset. Heads are bounded by `MaxHeaderBytes` (64 KiB), reading them by
   `HandshakeTimeout`, idle kept-alive connections by `IdleTimeout`, and the
   wait for a response head, if set, by `ResponseHeaderTimeout` (`504`).
+  `SetHandshakeTimeout` replaces `HandshakeTimeout` while the server runs, for
+  the connections that come afterwards.
 - For non-standard clients, `CONNECT` is also taken in lower case, without a
   `Host` field and without a port (443), lines may end in LF alone, and
   empty lines before a request are skipped.

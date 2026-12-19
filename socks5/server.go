@@ -171,9 +171,10 @@ func Credentials(accounts map[string]string) UserPassAuth {
 // listener passed to Serve or in Allow.
 type Server struct {
 	life serve.Tracker
-	// udpIdle is the UDPIdleTimeout set by SetUDPIdleTimeout; nil means the
-	// field applies.
-	udpIdle         atomic.Pointer[time.Duration]
+	// handshakeLimit and udpIdle hold what SetHandshakeTimeout and
+	// SetUDPIdleTimeout set over the fields.
+	handshakeLimit  netutil.LiveTimeout
+	udpIdle         netutil.LiveTimeout
 	udpRelays       map[*udpRelay]struct{}
 	udpAssociations map[*association]struct{}
 	udpMu           sync.Mutex // serializes timeout changes and UDP registrations
@@ -283,7 +284,8 @@ type Server struct {
 	Auth []Authenticator
 	// HandshakeTimeout bounds the negotiation and request; 0 means
 	// DefaultHandshakeTimeout (10s), and a negative value means no timeout, as
-	// for http.Server.IdleTimeout.
+	// for http.Server.IdleTimeout. SetHandshakeTimeout replaces it while the
+	// server runs.
 	HandshakeTimeout time.Duration
 	// UDPIdleTimeout ends a UDP association without datagrams in either
 	// direction, or without a first datagram, for this long, and closes its
@@ -309,6 +311,12 @@ type Server struct {
 	UDPOutlivesControl bool
 }
 
+// SetHandshakeTimeout replaces HandshakeTimeout while the server runs, with
+// the same meaning of zero and negative values. It applies to handshakes that
+// start afterwards; those in progress keep their bound. It is safe to call
+// concurrently with the serving goroutines.
+func (s *Server) SetHandshakeTimeout(d time.Duration) { s.handshakeLimit.Set(d) }
+
 // SetUDPIdleTimeout replaces UDPIdleTimeout while the server runs, with the
 // same meaning of zero and negative values. It applies to running and
 // future associations, including those waiting for their first datagram.
@@ -317,7 +325,7 @@ type Server struct {
 func (s *Server) SetUDPIdleTimeout(d time.Duration) {
 	s.udpMu.Lock()
 	defer s.udpMu.Unlock()
-	s.udpIdle.Store(&d)
+	s.udpIdle.Set(d)
 	idle := s.udpIdleTimeout()
 	for r := range s.udpRelays {
 		r.l.SetIdleTimeout(relayIdleTimeout(idle))
@@ -330,11 +338,7 @@ func (s *Server) SetUDPIdleTimeout(d time.Duration) {
 // udpIdleTimeout returns the UDP idle timeout in effect for a new
 // association.
 func (s *Server) udpIdleTimeout() time.Duration {
-	d := s.UDPIdleTimeout
-	if v := s.udpIdle.Load(); v != nil {
-		d = *v
-	}
-	return netutil.Timeout(d, DefaultUDPIdleTimeout)
+	return s.udpIdle.Get(s.UDPIdleTimeout, DefaultUDPIdleTimeout)
 }
 
 // ListenAndServe listens on the TCP address addr, ":1080" when empty, and
@@ -448,7 +452,7 @@ func (s *Server) bindContext(ctx context.Context) (context.Context, context.Canc
 // closes c when it fails.
 func (s *Server) handshake(ctx context.Context, c net.Conn) (*Request, error) {
 	// The authenticators' context ends with the handshake timeout too.
-	hctx, cancel := context.WithTimeout(ctx, netutil.Timeout(s.HandshakeTimeout, DefaultHandshakeTimeout))
+	hctx, cancel := context.WithTimeout(ctx, s.handshakeLimit.Get(s.HandshakeTimeout, DefaultHandshakeTimeout))
 	defer cancel()
 	var req *Request
 	err := netx.DoHandshake(hctx, c, func() (err error) {

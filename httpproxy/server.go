@@ -155,6 +155,8 @@ func (c *reqConn) NetxOwned() netx.OwnedLayers { return netutil.BuiltinOwned(c, 
 // which servers open to untrusted clients should set.
 type Server struct {
 	life serve.Tracker
+	// handshakeLimit holds what SetHandshakeTimeout set over the field.
+	handshakeLimit netutil.LiveTimeout
 	// ForwardHeader, if set, is called with the header of each request
 	// forwarded to req.Dst, after the fields for this connection only
 	// (RFC 9110, section 7.6.1), Proxy-Authorization among them, are
@@ -262,7 +264,8 @@ type Server struct {
 	MaxIdleConns int
 	// HandshakeTimeout bounds reading each request head and authenticating it;
 	// 0 means DefaultHandshakeTimeout (10s), and a negative value means no
-	// timeout, as for http.Server.IdleTimeout.
+	// timeout, as for http.Server.IdleTimeout. SetHandshakeTimeout replaces it
+	// while the server runs.
 	HandshakeTimeout time.Duration
 	// DialTimeout bounds Dial; 0 means DefaultDialTimeout (10s), and a negative
 	// value means no timeout, as for http.Server.IdleTimeout. This differs from
@@ -295,6 +298,13 @@ type Server struct {
 	// here, in the padding after poolOnce, to keep the Server smaller.
 	DisableKeepAlives bool
 }
+
+// SetHandshakeTimeout replaces HandshakeTimeout while the server runs, with
+// the same meaning of zero and negative values. It applies to connections
+// served from then on; those already being served keep their bound, also for
+// their later requests. It is safe to call concurrently with the serving
+// goroutines.
+func (s *Server) SetHandshakeTimeout(d time.Duration) { s.handshakeLimit.Set(d) }
 
 // ListenAndServe listens on the TCP address addr, ":8080" when empty, and
 // serves the connections as Serve does. It returns ErrServerClosed after
@@ -445,6 +455,8 @@ type serverConn struct {
 	// reset that destroys the reply.
 	linger bool
 	tunnel atomic.Bool
+	// handshake is the handshake timeout in effect when the connection came.
+	handshake time.Duration
 }
 
 // maxKeptBuf bounds the buffers kept between requests.
@@ -466,7 +478,10 @@ func (s *Server) serveConn(ctx context.Context, c net.Conn, handOff func() bool)
 		return ErrServerClosed
 	}
 	defer cancel()
-	sc := &serverConn{s: s, c: c, br: getReader(c), handOff: handOff}
+	sc := &serverConn{
+		s: s, c: c, br: getReader(c), handOff: handOff,
+		handshake: s.handshakeLimit.Get(s.HandshakeTimeout, DefaultHandshakeTimeout),
+	}
 	// Ending ctx, as Close does, ends the connection whatever it waits for,
 	// except a tunnel, whose relay then aborts it.
 	stop := context.AfterFunc(ctx, func() {
@@ -553,7 +568,7 @@ func (sc *serverConn) readRequest(first bool) (*Request, error) {
 			return nil, err
 		}
 	}
-	stop := boundRead(sc.c, netutil.Timeout(s.HandshakeTimeout, DefaultHandshakeTimeout))
+	stop := boundRead(sc.c, sc.handshake)
 	var err error
 	sc.headBuf, err = httphead.Read(sc.br, sc.headBuf, positive(s.MaxHeaderBytes, DefaultMaxHeaderBytes))
 	if stop() {
@@ -786,7 +801,7 @@ func (sc *serverConn) authenticate(ctx context.Context, req *Request) error {
 		}
 		return ErrAuthFailed
 	}
-	hctx, cancel := context.WithTimeout(ctx, netutil.Timeout(sc.s.HandshakeTimeout, DefaultHandshakeTimeout))
+	hctx, cancel := context.WithTimeout(ctx, sc.handshake)
 	defer cancel()
 	user, err := a.Authenticate(hctx, req, credentials)
 	if err != nil {
