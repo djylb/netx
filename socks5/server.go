@@ -672,7 +672,7 @@ func (s *Server) connect(ctx context.Context, req *Request, own func() bool) err
 
 func (s *Server) dial(ctx context.Context, req *Request) (net.Conn, error) {
 	if s.Dial != nil {
-		return s.Dial(ctx, req)
+		return netutil.DialResult(s.Dial(ctx, req))
 	}
 	var d net.Dialer
 	return d.DialContext(ctx, "tcp", req.Dst.String())

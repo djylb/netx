@@ -183,6 +183,9 @@ type Listener struct {
 // does not hold up Accept. Under Ignore it returns the accepted connection
 // itself.
 func (l *Listener) Accept() (net.Conn, error) {
+	if l == nil || l.Listener == nil || netutil.IsNilPointer(l.Listener) {
+		return nil, net.ErrClosed
+	}
 	c, err := l.Listener.Accept()
 	if err != nil {
 		return nil, err
@@ -195,6 +198,23 @@ func (l *Listener) Accept() (net.Conn, error) {
 		return c, nil
 	}
 	return NewConn(c, cfg), nil
+}
+
+// Close closes the underlying listener. A nil Listener or underlying listener
+// returns net.ErrClosed.
+func (l *Listener) Close() error {
+	if l == nil || l.Listener == nil || netutil.IsNilPointer(l.Listener) {
+		return net.ErrClosed
+	}
+	return l.Listener.Close()
+}
+
+// Addr returns the underlying listener's address, or nil when it is absent.
+func (l *Listener) Addr() net.Addr {
+	if l == nil || l.Listener == nil || netutil.IsNilPointer(l.Listener) {
+		return nil
+	}
+	return l.Listener.Addr()
 }
 
 // headerReadSize is the initial buffer for a stream header; it grows to the

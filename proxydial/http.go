@@ -14,6 +14,7 @@ import (
 
 	"github.com/djylb/netx"
 	"github.com/djylb/netx/httphead"
+	"github.com/djylb/netx/internal/netutil"
 )
 
 // maxConnectReplyBytes bounds the status line and headers of a CONNECT reply.
@@ -55,7 +56,7 @@ func (d *HTTPDialer) DialContext(ctx context.Context, network, address string) (
 	if err != nil {
 		return nil, err
 	}
-	c, err := forwardOf(d.Forward).DialContext(ctx, "tcp", d.ProxyAddr)
+	c, err := netutil.DialResult(forwardOf(d.Forward).DialContext(ctx, "tcp", d.ProxyAddr))
 	if err != nil {
 		return nil, err
 	}

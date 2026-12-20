@@ -2,6 +2,7 @@
 package dgram
 
 import (
+	"math"
 	"os"
 	"reflect"
 	"sync"
@@ -53,7 +54,11 @@ func (q *Queue) Init(n int, e *clock.Epoch) {
 	}
 	q.epoch = e
 	q.limit = max(n, 1)
-	q.budget = int64(q.limit) * bufpool.SmallSize
+	if int64(q.limit) > math.MaxInt64/bufpool.SmallSize {
+		q.budget = math.MaxInt64
+	} else {
+		q.budget = int64(q.limit) * bufpool.SmallSize
+	}
 	q.ready = make(chan struct{}, 1)
 	q.closed = make(chan struct{})
 }

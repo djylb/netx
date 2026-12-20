@@ -35,6 +35,7 @@ func WithWrapParentClose() WrapOption {
 // A nil parent is rwc itself when it is a net.Conn, so that its own wrappers
 // keep their addresses and deadlines, and otherwise the connection beneath it.
 // Closing the returned connection closes rwc. Use WithWrapParentClose to also close parent.
+// The returned connection is an Aborter with the same ownership boundary.
 // When rwc is a ReadNotifier, so is the returned connection.
 func WrapConn(rwc io.ReadWriteCloser, parent net.Conn, opts ...WrapOption) net.Conn {
 	var cfg wrapOptions
@@ -128,6 +129,32 @@ func (w *wrappedConn) Close() error {
 		}
 	}
 	return errors.Join(err1, err2)
+}
+
+// Abort ends the owned resources using Abort's ownership traversal.
+// Exposing this explicitly keeps outer wrappers from treating the borrowed
+// NetConn link as permission to abort the address and deadline provider.
+func (w *wrappedConn) Abort(cause error) {
+	if w == nil {
+		return
+	}
+	// An owned child may clear its links while aborting.
+	parent := w.separateParent()
+	netutil.AbortBeneathExcept(w, cause, func(layer any) bool {
+		switch layer.(type) {
+		case *wrappedConn, *wrappedNotifyConn:
+			return true
+		default:
+			return false
+		}
+	})
+	// The remaining closes follow the same ownership as Close.
+	if w.rwc != nil {
+		_ = w.rwc.Close()
+	}
+	if parent != nil {
+		_ = parent.Close()
+	}
 }
 
 func (w *wrappedConn) separateParent() net.Conn {

@@ -26,10 +26,6 @@ type ContextDialer = netutil.ContextDialer
 // RaceDialer.DialAny without addresses.
 var ErrNoDialAttempts = errors.New("netx: nothing to dial")
 
-// errNoConn is the failure of an attempt that returned neither a connection
-// nor an error.
-var errNoConn = errors.New("netx: dialer returned no connection")
-
 // DialFirst runs attempts, which may dial in different ways, such as directly
 // and through a relay, and returns the first connection made and the index of
 // the attempt that made it. It starts them in order, starting the next while
@@ -95,16 +91,11 @@ func dialFirst(ctx context.Context, stagger time.Duration, clock timeshim.Clock,
 		select {
 		case r := <-results:
 			running--
-			if r.err == nil && r.conn == nil {
-				r.err = errNoConn
-			}
+			r.conn, r.err = netutil.DialResult(r.conn, r.err)
 			if r.err == nil {
 				cancel()
 				go closeLate(results, running)
 				return r.conn, r.index, nil
-			}
-			if r.conn != nil {
-				_ = r.conn.Close() // returned with its error
 			}
 			errs = append(errs, r.err)
 			if next < len(attempts) && ctx.Err() == nil {
@@ -213,7 +204,7 @@ type dialResult struct {
 // closeLate closes the connections that the n attempts still running make.
 func closeLate(results <-chan dialResult, n int) {
 	for range n {
-		if r := <-results; r.conn != nil {
+		if r := <-results; r.conn != nil && !netutil.IsNilPointer(r.conn) {
 			_ = r.conn.Close()
 		}
 	}

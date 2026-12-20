@@ -72,7 +72,7 @@ func (d *Dialer) DialContext(ctx context.Context, network, address string) (net.
 	if d.Forward != nil {
 		forward = d.Forward
 	}
-	raw, err := forward.DialContext(ctx, network, address)
+	raw, err := netutil.DialResult(forward.DialContext(ctx, network, address))
 	if err != nil {
 		return nil, err
 	}

@@ -110,7 +110,7 @@ func (d *Dialer) dialProxy(ctx context.Context) (net.Conn, error) {
 	if d.Forward != nil {
 		forward = d.Forward
 	}
-	return forward.DialContext(ctx, "tcp", d.ProxyAddr)
+	return netutil.DialResult(forward.DialContext(ctx, "tcp", d.ProxyAddr))
 }
 
 // resolve looks dst's name up with d.Resolver, if set, in the address family

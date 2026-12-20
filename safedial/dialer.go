@@ -116,9 +116,6 @@ type Dialer struct {
 
 var zeroDialer net.Dialer
 
-// errNoConn fails a dial that returned neither a connection nor an error.
-var errNoConn = errors.New("safedial: dialer returned no connection")
-
 func (d *Dialer) policy() Policy {
 	if d == nil || d.Policy == nil {
 		return defaultPolicy
@@ -252,13 +249,7 @@ func (d *Dialer) DialContext(ctx context.Context, network, address string) (net.
 	)
 	if len(addrs) == 1 {
 		dialed = addrs[0]
-		c, err = forward.DialContext(ctx, network, dialed.String())
-		switch {
-		case err == nil && c == nil:
-			err = errNoConn
-		case err != nil && c != nil:
-			_ = c.Close() // returned with its error
-		}
+		c, err = netutil.DialResult(forward.DialContext(ctx, network, dialed.String()))
 	} else {
 		strs := make([]string, len(addrs))
 		for i, ap := range addrs {

@@ -857,11 +857,7 @@ func (sc *serverConn) dial(ctx context.Context, req *Request) (net.Conn, error) 
 	ctx, cancel := context.WithTimeout(ctx, netutil.Timeout(s.DialTimeout, DefaultDialTimeout))
 	defer cancel()
 	if s.Dial != nil {
-		c, err := s.Dial(ctx, req)
-		if err == nil && c == nil {
-			err = errors.New("httpproxy: Dial returned no connection")
-		}
-		return c, err
+		return netutil.DialResult(s.Dial(ctx, req))
 	}
 	var d net.Dialer
 	return d.DialContext(ctx, "tcp", req.Dst.String())

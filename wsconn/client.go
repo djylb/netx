@@ -355,7 +355,7 @@ func (d *Dialer) Dial(ctx context.Context, rawURL string) (*Conn, *httphead.Resp
 	case d.Forward != nil:
 		dialer = d.Forward
 	}
-	conn, err := dialer.DialContext(ctx, "tcp", addr)
+	conn, err := netutil.DialResult(dialer.DialContext(ctx, "tcp", addr))
 	if err != nil {
 		return nil, nil, err
 	}

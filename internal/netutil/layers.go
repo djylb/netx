@@ -96,8 +96,18 @@ func NextConn(v any) (net.Conn, bool) {
 // AbortBeneath interrupts the first owned aborter or arms an owned TCP
 // connection for a reset. The caller remains responsible for closing the wrapper.
 func AbortBeneath(v any, cause error) {
+	AbortBeneathExcept(v, cause, nil)
+}
+
+// AbortBeneathExcept keeps one owned traversal while ignoring the Abort
+// methods of transparent wrappers selected by skip. Their owned children
+// remain part of the same cycle and depth checks.
+func AbortBeneathExcept(v any, cause error, skip func(any) bool) {
 	var tcp *net.TCPConn
 	if WalkOwned(v, func(layer any) bool {
+		if skip != nil && skip(layer) {
+			return false
+		}
 		if a, ok := layer.(interface{ Abort(cause error) }); ok {
 			a.Abort(cause)
 			return true
