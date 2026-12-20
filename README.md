@@ -1,8 +1,9 @@
 # netx
 
-Reusable Go networking helpers. The only module dependency is
-[timeshim](https://github.com/djylb/timeshim), an injectable clock built
-on the standard library.
+Reusable Go networking helpers. The only module dependencies are
+[timeshim](https://github.com/djylb/timeshim), an injectable clock, and
+[lifecycle](https://github.com/djylb/lifecycle) for its retry backoff and
+runtime interfaces. Both are built on the standard library.
 
 Requires Go 1.26. Every package builds on all major Go ports, including
 Windows, the BSDs, js/wasm, wasip1 and Plan 9. Platform-specific features
@@ -618,6 +619,13 @@ func forward(ctx context.Context, client, backend net.Conn) {
   alone, so ends without deadlines work too, and time blocked in a
   `RelayFlow.Wait` is not idleness. It keeps the fast paths: splice, in
   pieces, and the ends' own `WriteTo` and `ReadFrom`.
+- To adjust running relays, create a setting with
+  `idle := netx.NewRelayIdleTimeout(2 * time.Minute)` and pass
+  `netx.WithRelayIdle(idle)` to each relay that should share it.
+  `idle.Set(30 * time.Second)` reschedules their timers from their last
+  activity, so relays already idle that long are due immediately.
+  `idle.Set(0)` disables expiry while the relays continue to record activity
+  for when expiry is enabled again.
 - `WithRelayFlows(aToB, bToA)` paces and counts each direction without
   wrapping the connections. `RelayFlow.Wait(ctx, n)` runs before each read
   and returns how many bytes may pass, which a stream reads at most and a

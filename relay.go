@@ -22,7 +22,7 @@ type relayOptions struct {
 	flows     [2]RelayFlow // a to b, b to a
 	clock     timeshim.Clock
 	groups    []*ConnGroup
-	idle      time.Duration
+	idle      *RelayIdleTimeout
 	halfClose bool
 }
 
@@ -33,7 +33,7 @@ type RelayOption func(*relayOptions)
 // direction reaches EOF, Relay shuts down the writing side of the other end
 // with CloseWrite and keeps copying the opposite direction until it ends too.
 // An end without CloseWrite support, such as a net.Pipe, is closed as without
-// this option. Pair it with an idle timeout, for example TimeoutConn, so a peer
+// this option. Pair it with WithRelayIdleTimeout or WithRelayIdle so a peer
 // that never finishes cannot hold the relay open.
 func WithRelayHalfClose() RelayOption {
 	return func(o *relayOptions) {
@@ -48,15 +48,17 @@ func WithRelayHalfClose() RelayOption {
 // RelayFlow.Wait does not count as idle. The idle timeout keeps the fast
 // paths of a direction without RelayFlow hooks: splice, in pieces, and the
 // ends' own WriteTo and ReadFrom, through a writer or reader that records
-// the data. A non-positive d sets none.
+// the data. A non-positive d sets none. Use WithRelayIdle to change the
+// timeout of a running relay.
 func WithRelayIdleTimeout(d time.Duration) RelayOption {
-	return func(o *relayOptions) {
-		o.idle = d
+	if d <= 0 {
+		return WithRelayIdle(nil)
 	}
+	return WithRelayIdle(NewRelayIdleTimeout(d))
 }
 
-// WithRelayClock makes the idle timeout of WithRelayIdleTimeout tell the time
-// by c instead of the system clock, such as a timeshim.Fake in tests.
+// WithRelayClock makes the relay's idle timeout use c instead of the system
+// clock. A fake clock can control expiry in tests.
 // AcceptWithOptions uses c for retry delays.
 func WithRelayClock(c timeshim.Clock) RelayOption {
 	return func(o *relayOptions) {
@@ -64,7 +66,7 @@ func WithRelayClock(c timeshim.Clock) RelayOption {
 	}
 }
 
-// ErrRelayIdle is returned by a Relay that WithRelayIdleTimeout ended.
+// ErrRelayIdle is returned when a Relay exceeds its idle timeout.
 var ErrRelayIdle = errors.New("netx: relay idle")
 
 // WithRelayGroup adds the relay to each group while it runs: the group's
@@ -244,8 +246,8 @@ func Relay(ctx context.Context, a, b io.ReadWriteCloser, opts ...RelayOption) (a
 	}
 
 	var idle *relayIdle
-	if cfg.idle > 0 {
-		idle = newRelayIdle(cfg.idle, cfg.clock)
+	if cfg.idle != nil {
+		idle = new(relayIdle)
 		// An active flow reports to idle itself; the others keep their
 		// fast paths, around which the copy reports to idle.
 		for i := range cfg.flows {
@@ -290,8 +292,8 @@ func Relay(ctx context.Context, a, b io.ReadWriteCloser, opts ...RelayOption) (a
 		defer context.AfterFunc(parent, func() { stop(context.Cause(parent)) })()
 	}
 	if idle != nil {
-		idle.Start(func() { stop(ErrRelayIdle) })
-		defer idle.End()
+		cfg.idle.start(idle, cfg.clock, func() { stop(ErrRelayIdle) })
+		defer cfg.idle.end(idle)
 	}
 	// A group that an end's Close closes, while stop runs, calls the
 	// relay's member again, which then must not wait for itself.

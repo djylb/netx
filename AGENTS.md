@@ -6,7 +6,8 @@
   `PATH`) must pass.
 - Standard library only, also for tests, besides
   `github.com/djylb/timeshim` (itself standard library only), which every
-  package, leaf and `internal` ones included, may import. Internal packages
+  package, leaf and `internal` ones included, may import, and
+  `github.com/djylb/lifecycle/backoff` and `github.com/djylb/lifecycle/rt`. Internal packages
   are independent except for `dgram`'s use of `clock` and `bufpool`,
   `flowtable`'s use of `dgram` and `clock`, and `dnslookup`'s use of
   `bufpool`. Leaf packages never import the root

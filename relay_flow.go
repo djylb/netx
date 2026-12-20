@@ -3,9 +3,6 @@ package netx
 import (
 	"context"
 	"io"
-	"time"
-
-	"github.com/djylb/timeshim"
 
 	"github.com/djylb/netx/internal/clock"
 )
@@ -111,12 +108,6 @@ func (f *RelayFlow) end(n int64, err error) {
 
 // relayIdle adapts the idle timer to Relay's copy paths and hooks.
 type relayIdle struct{ clock.Idle }
-
-func newRelayIdle(d time.Duration, c timeshim.Clock) *relayIdle {
-	i := new(relayIdle)
-	i.Init(d, c)
-	return i
-}
 
 // done records n bytes written, as a RelayFlow's Done.
 func (i *relayIdle) done(n int64) error {

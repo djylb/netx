@@ -81,6 +81,23 @@ func TestIdleEndPreventsStart(t *testing.T) {
 	}
 }
 
+func TestIdleReusesTimerAfterDisable(t *testing.T) {
+	c := timeshim.NewFake(time.Time{})
+	var idle Idle
+	idle.Init(time.Minute, c)
+	idle.Start(func() { t.Error("timer expired without advancing the clock") })
+	defer idle.End()
+	timer := idle.timer
+	idle.SetTimeout(0)
+	if n := c.Pending(); n != 0 {
+		t.Fatalf("disabled timer is pending")
+	}
+	idle.SetTimeout(time.Hour)
+	if idle.timer != timer || c.Pending() != 1 {
+		t.Fatal("re-enabling did not rearm the same timer")
+	}
+}
+
 type idleStepClock struct {
 	*timeshim.Fake
 	step time.Duration

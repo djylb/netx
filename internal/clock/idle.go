@@ -12,20 +12,21 @@ import (
 // After Init, its other methods are safe to call concurrently.
 type Idle struct {
 	epoch    Epoch
-	timer    timeshim.Timer // nil after End or expiry
-	timeout  time.Duration
 	activity atomic.Int64
-	mu       sync.Mutex
-	waiting  atomic.Int32
-	used     bool // protected by mu
+
+	mu      sync.Mutex
+	waiting atomic.Int32
+	used    bool           // protected by mu
+	timer   timeshim.Timer // reused across changes until End or expiry
+	timeout time.Duration
+	expire  func()
 }
 
-// Init sets up a zero Idle with timeout d, which must be positive.
+// Init sets up a zero Idle with timeout d. A non-positive d disables expiry.
 // Call Start to arm it.
 func (i *Idle) Init(d time.Duration, c timeshim.Clock) {
 	i.epoch = *NewEpoch(c)
 	i.timeout = d
-	i.Touch()
 }
 
 // Touch records activity.
@@ -46,32 +47,69 @@ func (i *Idle) Start(expire func()) {
 	i.mu.Lock()
 	if !i.used {
 		i.used = true
-		i.timer = i.epoch.Clock().AfterFunc(i.timeout, func() { i.check(expire) })
+		i.expire = expire
+		i.schedule()
 	}
 	i.mu.Unlock()
 }
 
-func (i *Idle) check(expire func()) {
+// SetTimeout reschedules expiry from the last activity. A non-positive d
+// disarms the timer. End and expiry are final.
+func (i *Idle) SetTimeout(d time.Duration) {
 	i.mu.Lock()
-	if i.timer == nil {
-		i.mu.Unlock()
-		return
+	if i.timeout != d {
+		i.timeout = d
+		i.schedule()
 	}
+	i.mu.Unlock()
+}
+
+// deadlineAt needs mu. While a wait is in progress, check again in one
+// interval. EndWait records activity at or after this check.
+func (i *Idle) deadlineAt(now time.Time) time.Time {
 	// Load waiting first so that if the final EndWait just decremented
 	// it to zero, the activity load also sees that wait's Touch.
 	if i.waiting.Load() != 0 {
-		i.timer.Reset(i.timeout)
+		return now.Add(i.timeout)
+	}
+	return i.epoch.base.Add(time.Duration(i.activity.Load())).Add(i.timeout)
+}
+
+// schedule needs mu.
+func (i *Idle) schedule() {
+	if i.expire == nil {
+		return
+	}
+	if i.timeout <= 0 {
+		if i.timer != nil {
+			i.timer.Stop()
+		}
+		return
+	}
+	c := i.epoch.Clock()
+	at := i.deadlineAt(c.Now())
+	if i.timer == nil {
+		i.timer = timeshim.AfterFuncAt(c, at, i.check)
+	} else {
+		timeshim.ResetAt(c, i.timer, at)
+	}
+}
+
+func (i *Idle) check() {
+	i.mu.Lock()
+	if i.expire == nil || i.timeout <= 0 {
 		i.mu.Unlock()
 		return
 	}
-	clock := i.epoch.Clock()
-	at := i.epoch.base.Add(time.Duration(i.activity.Load())).Add(i.timeout)
-	if at.After(clock.Now()) {
-		timeshim.ResetAt(clock, i.timer, at)
+	c := i.epoch.Clock()
+	now := c.Now()
+	if at := i.deadlineAt(now); at.After(now) {
+		timeshim.ResetAt(c, i.timer, at)
 		i.mu.Unlock()
 		return
 	}
-	i.timer = nil
+	expire := i.expire
+	i.disarm()
 	i.mu.Unlock()
 	expire()
 }
@@ -81,10 +119,15 @@ func (i *Idle) check(expire func()) {
 func (i *Idle) End() {
 	i.mu.Lock()
 	i.used = true
-	timer := i.timer
-	i.timer = nil
+	i.disarm()
 	i.mu.Unlock()
-	if timer != nil {
-		timer.Stop()
+}
+
+// disarm needs mu and releases references to the timer and callback.
+func (i *Idle) disarm() {
+	i.expire = nil
+	if i.timer != nil {
+		i.timer.Stop()
+		i.timer = nil
 	}
 }
