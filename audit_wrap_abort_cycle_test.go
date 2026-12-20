@@ -10,7 +10,7 @@ import (
 	"github.com/djylb/netx"
 )
 
-var auditOwnedWalkLimit = errors.New("bounded audit guard: ownership traversal restarted too often")
+var errAuditOwnedWalkLimit = errors.New("bounded audit guard: ownership traversal restarted too often")
 
 // The finite guard catches a restarted traversal before it can recurse
 // indefinitely. The nodes have no sockets or goroutines, and Close marks a
@@ -55,7 +55,7 @@ func (n *auditOwnedWalkNode) Close() error {
 func (n *auditOwnedWalkNode) NetxOwned() netx.OwnedLayers {
 	n.state.visits++
 	if n.state.visits > 64 {
-		panic(auditOwnedWalkLimit)
+		panic(errAuditOwnedWalkLimit)
 	}
 	if n.grow {
 		// Every advertised child is also closed by this node. A fresh

@@ -39,7 +39,7 @@ func TestAuditWrapAbortOwnership(t *testing.T) {
 				opts = append(opts, WithWrapParentClose())
 			}
 			c := WrapConn(child, parent, opts...)
-			a, ok := c.(interface{ Abort(error) })
+			a, ok := c.(interface{ Abort(err error) })
 			if !ok {
 				t.Fatal("WrapConn does not expose its owned abort boundary")
 			}
@@ -65,7 +65,7 @@ func TestAuditWrapAbortDoesNotRepeatOwnedParent(t *testing.T) {
 	parent := new(auditAbortEndpoint)
 	child := WrapConn(parent, nil)
 	c := WrapConn(child, parent, WithWrapParentClose())
-	c.(interface{ Abort(error) }).Abort(io.ErrClosedPipe)
+	c.(interface{ Abort(err error) }).Abort(io.ErrClosedPipe)
 	if parent.aborted.Load() != 1 || parent.closed.Load() == 0 {
 		t.Fatalf("parent abort/close = %d/%d, want one abort and a closed endpoint", parent.aborted.Load(), parent.closed.Load())
 	}
