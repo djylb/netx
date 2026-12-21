@@ -25,3 +25,17 @@ func DialResult(c net.Conn, err error) (net.Conn, error) {
 	}
 	return c, nil
 }
+
+// DialFailed reports whether a dial result is unusable: an error, or no
+// connection (including a typed nil). Callers return DialError(c, err)
+// when it does.
+func DialFailed(c net.Conn, err error) bool {
+	return err != nil || c == nil || IsNilPointer(c)
+}
+
+// DialError closes a partial connection of a failed dial and returns the
+// error to report: err, or errNoConn when the dialer returned none.
+func DialError(c net.Conn, err error) error {
+	_, err = DialResult(c, err)
+	return err
+}

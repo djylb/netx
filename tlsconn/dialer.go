@@ -72,9 +72,9 @@ func (d *Dialer) DialContext(ctx context.Context, network, address string) (net.
 	if d.Forward != nil {
 		forward = d.Forward
 	}
-	raw, err := netutil.DialResult(forward.DialContext(ctx, network, address))
-	if err != nil {
-		return nil, err
+	raw, err := forward.DialContext(ctx, network, address)
+	if netutil.DialFailed(raw, err) {
+		return nil, netutil.DialError(raw, err)
 	}
 	limit := DefaultHandshakeTimeout
 	switch {

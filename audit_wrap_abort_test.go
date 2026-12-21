@@ -1,6 +1,7 @@
 package netx
 
 import (
+	"errors"
 	"io"
 	"net"
 	"sync/atomic"
@@ -44,7 +45,7 @@ func TestAuditWrapAbortOwnership(t *testing.T) {
 				t.Fatal("WrapConn does not expose its owned abort boundary")
 			}
 			a.Abort(io.ErrClosedPipe)
-			if child.aborted.Load() != 1 || child.closed.Load() == 0 || child.cause != io.ErrClosedPipe {
+			if child.aborted.Load() != 1 || child.closed.Load() == 0 || !errors.Is(child.cause, io.ErrClosedPipe) {
 				t.Errorf("child abort/close = %d/%d", child.aborted.Load(), child.closed.Load())
 			}
 			want := int32(0)

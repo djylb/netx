@@ -56,9 +56,9 @@ func (d *HTTPDialer) DialContext(ctx context.Context, network, address string) (
 	if err != nil {
 		return nil, err
 	}
-	c, err := netutil.DialResult(forwardOf(d.Forward).DialContext(ctx, "tcp", d.ProxyAddr))
-	if err != nil {
-		return nil, err
+	c, err := forwardOf(d.Forward).DialContext(ctx, "tcp", d.ProxyAddr)
+	if netutil.DialFailed(c, err) {
+		return nil, netutil.DialError(c, err)
 	}
 	return d.handshake(ctx, c, req)
 }
