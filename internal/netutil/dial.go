@@ -11,17 +11,8 @@ var errNoConn = errors.New("netx: dialer returned no connection")
 // dials retain no connection: a connection returned with an error is closed,
 // and a nil connection (including a typed nil pointer) cannot be a success.
 func DialResult(c net.Conn, err error) (net.Conn, error) {
-	if IsNilPointer(c) {
-		c = nil
-	}
-	if err != nil {
-		if c != nil {
-			_ = c.Close()
-		}
-		return nil, err
-	}
-	if c == nil {
-		return nil, errNoConn
+	if DialFailed(c, err) {
+		return nil, DialError(c, err)
 	}
 	return c, nil
 }
@@ -36,6 +27,11 @@ func DialFailed(c net.Conn, err error) bool {
 // DialError closes a partial connection of a failed dial and returns the
 // error to report: err, or errNoConn when the dialer returned none.
 func DialError(c net.Conn, err error) error {
-	_, err = DialResult(c, err)
-	return err
+	if c != nil && !IsNilPointer(c) {
+		_ = c.Close()
+	}
+	if err != nil {
+		return err
+	}
+	return errNoConn
 }
