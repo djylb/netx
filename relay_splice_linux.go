@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net"
+	"os"
 	"runtime"
 	"sync"
 	"syscall"
@@ -195,7 +196,7 @@ func spliceCopy(ctx context.Context, d *relaySink, s *relaySource, f *RelayFlow)
 			if !spliced && unsupportedSplice(spliceErr) {
 				return written, false, nil
 			}
-			return written, true, sockOpError(srcConn, "splice", "splice", spliceErr)
+			return written, true, spliceError(srcConn, spliceErr)
 		}
 		if inPipe == 0 {
 			return written, true, nil // EOF
@@ -208,7 +209,7 @@ func spliceCopy(ctx context.Context, d *relaySink, s *relaySource, f *RelayFlow)
 		}
 		written += out
 		if writeErr == nil && spliceErr != nil {
-			writeErr = sockOpError(dstConn, "splice", "splice", spliceErr)
+			writeErr = spliceError(dstConn, spliceErr)
 		}
 		if derr := f.done(out); writeErr == nil {
 			writeErr = derr
@@ -252,3 +253,8 @@ func copyPrefix(ctx context.Context, dst io.Writer, s *relaySource, f *RelayFlow
 // spliceCount returns the byte count that syscall.Splice returned, which is an
 // int on 32-bit platforms and an int64 elsewhere.
 func spliceCount[T int | int64](n T) int64 { return int64(n) }
+
+func spliceError(c net.Conn, err error) error {
+	return &net.OpError{Op: "splice", Net: c.LocalAddr().Network(), Source: c.LocalAddr(),
+		Addr: c.RemoteAddr(), Err: os.NewSyscallError("splice", err)}
+}

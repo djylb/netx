@@ -111,7 +111,7 @@ func (s *streamSocket) wait(context.Context) (bool, error) {
 		return false, netutil.RawOpError(err, "read")
 	}
 	if s.err != nil {
-		return false, sockOpError(s.conn, "read", "recvfrom", s.err)
+		return false, sockReadError(s.conn, "recvfrom", s.err)
 	}
 	return s.n == 0, nil
 }
@@ -132,7 +132,7 @@ func (s *streamSocket) waitReadable() error {
 		return netutil.RawOpError(err, "read")
 	}
 	if s.err != nil {
-		return sockOpError(s.conn, "read", "recvfrom", s.err)
+		return sockReadError(s.conn, "recvfrom", s.err)
 	}
 	return nil
 }
@@ -153,17 +153,17 @@ func (s *streamSocket) tryRead(b []byte) (int, bool, error) {
 		// wait reports a failure as a read would.
 		return 0, true, nil //nolint:nilerr // the error is left for wait to report
 	case s.err != nil:
-		return 0, false, sockOpError(s.conn, "read", "read", s.err)
+		return 0, false, sockReadError(s.conn, "read", s.err)
 	case s.n == 0 && len(b) > 0:
 		return 0, false, io.EOF
 	}
 	return s.n, false, nil
 }
 
-// sockOpError reports the error of a system call on c as c's own I/O errors
-// are reported.
-func sockOpError(c net.Conn, op, syscallName string, err error) error {
-	return &net.OpError{Op: op, Net: c.LocalAddr().Network(), Source: c.LocalAddr(),
+// sockReadError reports the error of a system call reading from c as c's own
+// read errors are reported.
+func sockReadError(c net.Conn, syscallName string, err error) error {
+	return &net.OpError{Op: "read", Net: c.LocalAddr().Network(), Source: c.LocalAddr(),
 		Addr: c.RemoteAddr(), Err: os.NewSyscallError(syscallName, err)}
 }
 
@@ -243,7 +243,7 @@ func udpReader(s *relaySource, b *datagramBuffer) func() (int, error) {
 			return 0, netutil.RawOpError(err, "read")
 		}
 		if readErr != nil {
-			return 0, sockOpError(c, "read", "read", readErr)
+			return 0, sockReadError(c, "read", readErr)
 		}
 		s.consumed(n)
 		return n, nil
