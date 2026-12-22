@@ -30,8 +30,8 @@ type RelayFlow struct {
 	// done once the relay stops. An error ends the relay and is returned.
 	Wait func(ctx context.Context, n int64) (int64, error)
 	// Done is called with the bytes written to the direction's destination
-	// after each write. An error, such as for a used up allowance, ends the
-	// relay and is returned.
+	// after each write, including zero for an empty datagram. An error,
+	// such as for a used up allowance, ends the relay and is returned.
 	Done func(n int64) error
 	// First is called once with the first bytes read from the direction's
 	// source, a stream's first non-empty read or the first datagram, before
@@ -94,6 +94,10 @@ func (f *RelayFlow) done(n int64) error {
 // io.ErrShortWrite for a short write, and Done's.
 func (f *RelayFlow) write(dst io.Writer, b []byte) (int64, error) {
 	m, err := writeOnce(dst, b)
+	// A successful empty datagram is a complete write for idle accounting.
+	if len(b) == 0 && err == nil && f != nil && f.Done != nil {
+		return 0, f.Done(0)
+	}
 	if derr := f.done(int64(m)); err == nil {
 		err = derr
 	}
@@ -107,13 +111,14 @@ func (f *RelayFlow) end(n int64, err error) {
 }
 
 // relayIdle adapts the idle timer to Relay's copy paths and hooks.
-type relayIdle struct{ clock.Idle }
+type relayIdle struct {
+	clock.Idle
+	exchange *exchangeTimeout
+}
 
-// done records n bytes written, as a RelayFlow's Done.
-func (i *relayIdle) done(n int64) error {
-	if n > 0 {
-		i.Touch()
-	}
+// done records a write, including an empty datagram.
+func (i *relayIdle) done(_ int64) error {
+	i.Touch()
 	return nil
 }
 
@@ -160,10 +165,13 @@ func (r idleReader) Read(p []byte) (int, error) {
 }
 
 // watch returns f recording the data that passes, and its waits.
-func (i *relayIdle) watch(f RelayFlow) RelayFlow {
+func (i *relayIdle) watch(f RelayFlow, dir int) RelayFlow {
 	done := f.Done
 	f.Done = func(n int64) error {
 		i.Touch()
+		if i.exchange != nil {
+			i.exchange.record(i, dir)
+		}
 		if done != nil {
 			return done(n)
 		}

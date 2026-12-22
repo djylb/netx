@@ -298,7 +298,7 @@ func TestCopyDatagramsBlockedWaitHoldsNoBuffer(t *testing.T) {
 			}
 			return limit, nil
 		}}
-		wg.Go(func() { _, _ = copyDatagrams(context.Background(), io.Discard, newRelaySource(src), f) })
+		wg.Go(func() { _, _ = copyDatagrams(context.Background(), io.Discard, newRelaySource(src), f, largeBufs) })
 	}
 	waitUntil(t, func() bool { return blocked.Load() == n })
 	runtime.ReadMemStats(&after)

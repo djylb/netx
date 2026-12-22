@@ -13,7 +13,7 @@ import (
 	"github.com/djylb/netx/internal/netutil"
 )
 
-// streamSocket is a source read straight from a TCP or Unix stream socket,
+// streamSocket is a source read straight from a TCP, UDP or Unix stream socket,
 // also beneath this package's pass-through wrappers, which Relay can wait on
 // without a buffer. Other sources may hold data the socket does not show, as
 // a TLS connection does.
@@ -42,6 +42,8 @@ func socketSource(s *relaySource) relaySocket {
 	conn, ok := s.base.(net.Conn)
 	switch c := conn.(type) {
 	case *net.TCPConn:
+		sc = c
+	case *net.UDPConn:
 		sc = c
 	case *net.UnixConn:
 		if !netutil.IsStreamUnix(c) {
@@ -113,7 +115,7 @@ func (s *streamSocket) wait(context.Context) (bool, error) {
 	if s.err != nil {
 		return false, sockOpError(s.conn, "read", "recvfrom", s.err)
 	}
-	return s.n == 0, nil
+	return s.n == 0 && !s.src.readsDatagrams(), nil
 }
 
 // waitReadable waits until the socket is readable, as wait does, for a read
@@ -154,7 +156,7 @@ func (s *streamSocket) tryRead(b []byte) (int, bool, error) {
 		return 0, true, nil //nolint:nilerr // the error is left for wait to report
 	case s.err != nil:
 		return 0, false, sockOpError(s.conn, "read", "read", s.err)
-	case s.n == 0 && len(b) > 0:
+	case s.n == 0 && len(b) > 0 && !s.src.readsDatagrams():
 		return 0, false, io.EOF
 	}
 	return s.n, false, nil

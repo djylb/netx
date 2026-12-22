@@ -19,11 +19,12 @@ import (
 )
 
 type relayOptions struct {
-	flows     [2]RelayFlow // a to b, b to a
-	clock     timeshim.Clock
-	groups    []*ConnGroup
-	idle      *RelayIdleTimeout
-	halfClose bool
+	flows          [2]RelayFlow // a to b, b to a
+	clock          timeshim.Clock
+	groups         []*ConnGroup
+	idle           *RelayIdleTimeout
+	singleExchange time.Duration
+	halfClose      bool
 }
 
 // RelayOption configures Relay.
@@ -235,8 +236,9 @@ func (e *RelayError) Unwrap() error { return e.Err }
 // and a FramedConn
 // reads each frame into a buffer that fits it, so that an idle relay holds no
 // buffer and each datagram is copied once, and RelayFlow.Done may see more
-// than Wait's n for one; other sources get a 64 KiB buffer, the largest UDP
-// datagram.
+// than Wait's n for one. A datagram ReadNotifier and a UDP socket on
+// Unix or Windows wait for readability before borrowing a 64 KiB buffer.
+// Other datagram sources keep that buffer during Read.
 func Relay(ctx context.Context, a, b io.ReadWriteCloser, opts ...RelayOption) (aToB, bToA int64, err error) {
 	var cfg relayOptions
 	for _, opt := range opts {
@@ -246,13 +248,20 @@ func Relay(ctx context.Context, a, b io.ReadWriteCloser, opts ...RelayOption) (a
 	}
 
 	var idle *relayIdle
+	single := cfg.singleExchange > 0 && readsDatagrams(a) && readsDatagrams(b)
+	if single && cfg.idle == nil {
+		cfg.idle = new(RelayIdleTimeout)
+	}
 	if cfg.idle != nil {
 		idle = new(relayIdle)
+		if single {
+			idle.exchange = &exchangeTimeout{owner: cfg.idle, timeout: cfg.singleExchange}
+		}
 		// An active flow reports to idle itself; the others keep their
 		// fast paths, around which the copy reports to idle.
 		for i := range cfg.flows {
-			if cfg.flows[i].active() {
-				cfg.flows[i] = idle.watch(cfg.flows[i])
+			if single || cfg.flows[i].active() {
+				cfg.flows[i] = idle.watch(cfg.flows[i], i)
 			}
 		}
 	}

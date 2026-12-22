@@ -226,7 +226,7 @@ func newNotifyCopy(ctx context.Context, dst io.Writer, src io.Reader, f *RelayFl
 // task.
 func (c *notifyCopy) start() {
 	if !c.arm() {
-		go c.run()
+		go c.run(relayBufs)
 	}
 }
 
@@ -246,22 +246,22 @@ func (c *notifyCopy) notify() {
 		return
 	}
 	c.state.Store(notifyRunning)
-	go c.run()
+	go c.run(relayBufs)
 }
 
 // run is a task: it copies until the source would block or the copy ends.
-func (c *notifyCopy) run() {
+func (c *notifyCopy) run(pool copyPool) {
 	for {
 		limit, err := c.f.wait(c.ctx, relayBufSize)
 		if err != nil {
 			c.end(c.written, err)
 			return
 		}
-		bp := relayBufs.Get()
+		bp := pool.Get()
 		buf := (*bp)[:limit]
 		r, blocked, rerr := c.sock.readNow(buf)
 		if blocked {
-			relayBufs.Put(bp)
+			pool.Put(bp)
 			if c.arm() {
 				return
 			}
@@ -275,12 +275,12 @@ func (c *notifyCopy) run() {
 			m, werr := c.f.write(c.dst, buf[:r])
 			c.written += m
 			if werr != nil {
-				relayBufs.Put(bp)
+				pool.Put(bp)
 				c.end(c.written, werr)
 				return
 			}
 		}
-		relayBufs.Put(bp)
+		pool.Put(bp)
 		if rerr != nil {
 			c.end(c.written, eofNil(rerr))
 			return

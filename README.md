@@ -613,6 +613,11 @@ func forward(ctx context.Context, client, backend net.Conn) {
 - The end of `ctx` ends the relay, aborting both ends, and `Relay` returns
   `context.Cause(ctx)`. Cancelling one context ends every relay that shares
   it, also those idle in a read.
+- For datagram relays, combine `WithRelaySingleExchangeTimeout(5*time.Second)`
+  with `WithRelayIdleTimeout(2*time.Minute)` to retire a flow five seconds
+  after its only request and reply. A third datagram restores the normal
+  interval. Empty datagrams count. The shorter interval applies per relay
+  even when several relays share a normal timeout.
 - `WithRelayIdleTimeout(d)` ends a relay through which nothing has passed in
   either direction for `d`, returning `netx.ErrRelayIdle`. Relay watches the
   data it copies, also where it splices, and leaves the ends' deadlines
@@ -752,7 +757,9 @@ func relayExchange(ctx context.Context, client, backend net.Conn, head []byte, n
   cut short and empty ones are passed on. `PacketListener` connections hand
   their queued datagrams over and `FramedConn`s read each frame into a buffer
   that fits it, so idle UDP relays hold no buffer and each datagram is copied
-  once; other datagram sources get a 64 KiB buffer.
+  once. Datagram sources implementing `ReadNotifier` and UDP sockets on
+  Unix and Windows borrow a 64 KiB buffer only after they become readable.
+  Other datagram sources hold the buffer during a blocking read.
 - A direction with a `Wait`, `Done` or `First` hook still splices, in pieces
   so that `Done` sees bytes as they pass, but otherwise goes through Relay's
   buffer rather than the ends' own `WriteTo` or `ReadFrom`.

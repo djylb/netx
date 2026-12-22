@@ -2,6 +2,7 @@ package netx
 
 import (
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/djylb/timeshim"
@@ -47,7 +48,7 @@ func (s *RelayIdleTimeout) Set(d time.Duration) {
 	}
 	s.timeout = d
 	for idle := range s.relays {
-		idle.SetTimeout(d)
+		idle.SetTimeout(idle.interval(d))
 	}
 }
 
@@ -70,4 +71,44 @@ func (s *RelayIdleTimeout) end(i *relayIdle) {
 	}
 	s.mu.Unlock()
 	i.End()
+}
+
+// WithRelaySingleExchangeTimeout shortens the idle interval to d once a
+// datagram relay has copied exactly one datagram each way, including empty
+// datagrams. Any further datagram restores the normal interval. With no
+// normal timeout only single exchanges expire. A non-positive d disables
+// this option. Stream relays are unaffected.
+func WithRelaySingleExchangeTimeout(d time.Duration) RelayOption {
+	return func(o *relayOptions) { o.singleExchange = d }
+}
+
+// The owner's lock serializes the first packets with changes to the
+// shared timeout. Continued traffic needs only the atomic check.
+type exchangeTimeout struct {
+	owner     *RelayIdleTimeout
+	timeout   time.Duration
+	continued atomic.Bool
+	seen      [2]bool
+}
+
+func (e *exchangeTimeout) record(i *relayIdle, dir int) {
+	if e.continued.Load() {
+		return
+	}
+	e.owner.mu.Lock()
+	defer e.owner.mu.Unlock()
+	if e.seen[dir] {
+		e.continued.Store(true)
+	}
+	e.seen[dir] = true
+	i.SetTimeout(i.interval(e.owner.timeout))
+}
+
+// interval is called under the timeout owner's lock.
+func (i *relayIdle) interval(normal time.Duration) time.Duration {
+	e := i.exchange
+	if e != nil && e.seen[0] && e.seen[1] && !e.continued.Load() && (normal <= 0 || e.timeout < normal) {
+		return e.timeout
+	}
+	return normal
 }

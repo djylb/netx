@@ -97,11 +97,6 @@ func spliceable(dst io.Writer, src io.Reader) bool {
 	return canSplice(&d, newRelaySource(src))
 }
 
-// copyDatagramsOf copies src to dst as datagrams, as a relay does.
-func copyDatagramsOf(ctx context.Context, dst io.Writer, src io.Reader, f *RelayFlow) (int64, error) {
-	return copyDatagrams(ctx, dst, newRelaySource(src), f)
-}
-
 // sinkWriter returns what a copy into dst writes.
 func sinkWriter(dst io.Writer) io.Writer {
 	var d relaySink

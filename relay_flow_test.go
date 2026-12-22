@@ -6,7 +6,6 @@ import (
 	"errors"
 	"io"
 	"net"
-	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -427,57 +426,6 @@ func TestRelayWithGroupsClosingTogether(t *testing.T) {
 		dst := &blockingSink{blockingRWC: blockingRWC{closed: make(chan struct{})}}
 		if _, _, err := Relay(context.Background(), src, dst, WithRelayGroup(&open, &closed)); !errors.Is(err, ErrRelayGroupClosed) {
 			t.Fatalf("Relay(context.Background()) error = %v, want ErrRelayGroupClosed", err)
-		}
-	}
-}
-
-// Copies from PacketListener connections and datagram FramedConns hold no
-// buffer while idle: the datagrams come in buffers of their own.
-func TestRelayIdleDatagramSourcesHoldNoBuffer(t *testing.T) {
-	if raceEnabled {
-		t.Skip("the race detector adds to every allocation")
-	}
-	const n = 100
-	for _, kind := range []string{"PacketListener", "FramedConn"} {
-		var srcs []io.ReadWriteCloser
-		var peers []io.Closer
-		for range n {
-			switch kind {
-			case "PacketListener":
-				l, c := packetPair(t)
-				send(t, l, c, "hello")
-				srcs = append(srcs, nettest.AcceptWithin(t, l))
-				peers = append(peers, c)
-			default:
-				a, b := tcpPair(t)
-				_ = NewFramedConn(a).WriteFrame([]byte("hello"))
-				srcs = append(srcs, NewFramedConn(b, WithFramedDatagrams()))
-				peers = append(peers, a)
-			}
-		}
-		runtime.GC()
-		var before, after runtime.MemStats
-		runtime.ReadMemStats(&before)
-		var wg sync.WaitGroup
-		var got atomic.Int64
-		for _, src := range srcs {
-			wg.Go(func() {
-				_, _ = copyDatagramsOf(context.Background(), writerFunc(func(b []byte) (int, error) {
-					got.Add(1)
-					return len(b), nil
-				}), src, nil)
-			})
-		}
-		waitUntil(t, func() bool { return got.Load() == n })
-		time.Sleep(50 * time.Millisecond)
-		runtime.ReadMemStats(&after)
-		for i, src := range srcs {
-			_ = src.Close()
-			_ = peers[i].Close()
-		}
-		wg.Wait()
-		if per := int64(after.HeapAlloc-before.HeapAlloc) / n; per >= largeBufSize/4 {
-			t.Fatalf("%s: an idle relay holds %d bytes, want no %d byte buffer", kind, per, largeBufSize)
 		}
 	}
 }

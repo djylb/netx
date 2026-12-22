@@ -40,7 +40,7 @@ func relayDirection(ctx context.Context, dst io.Writer, src io.Reader, f *RelayF
 		prefix += n
 	}
 	if s.readsDatagrams() {
-		n, err := copyDatagrams(ctx, d.w, s, f)
+		n, err := copyDatagrams(ctx, d.w, s, f, largeBufs)
 		return prefix + n, err
 	}
 	n, err := copyStream(ctx, d.w, s, f)
@@ -104,7 +104,7 @@ func relayCopy(ctx context.Context, d *relaySink, s *relaySource, idle *relayIdl
 	// a buffer of its own, perhaps cutting them, and drop empty ones.
 	if s.readsDatagrams() {
 		tellPath("datagrams")
-		return copyDatagrams(ctx, d.w, s, f)
+		return copyDatagrams(ctx, d.w, s, f, largeBufs)
 	}
 	if rf, ok := d.w.(io.ReaderFrom); ok && !isStdConn(d.w) {
 		tellPath("readfrom")
@@ -264,35 +264,44 @@ func copyStream(ctx context.Context, dst io.Writer, s *relaySource, f *RelayFlow
 	}
 }
 
+type copyPool interface {
+	Get() *[]byte
+	Put(bp *[]byte)
+}
+
 // copyDatagrams copies each datagram that a Read of s returns to dst with
 // one Write, empty datagrams included, which io.Copy would drop.
-func copyDatagrams(ctx context.Context, dst io.Writer, s *relaySource, f *RelayFlow) (int64, error) {
-	if s.datagrams != nil && !s.prefixPending() && s.limit == nil {
-		return copySourceDatagrams(ctx, dst, s.datagrams, s.timeouts, f)
-	}
-	paced := f != nil && f.Wait != nil
+func copyDatagrams(ctx context.Context, dst io.Writer, s *relaySource, f *RelayFlow, pool copyPool) (int64, error) {
+	sock := s.socket()
 	first := f.firstHook()
-	var bp *[]byte
-	defer func() {
-		if bp != nil {
-			largeBufs.Put(bp)
-		}
-	}()
 	var written int64
 	for {
-		if paced && bp != nil {
-			// A blocked Wait holds no buffer.
-			largeBufs.Put(bp)
-			bp = nil
+		if s.datagrams != nil && !s.prefixPending() && s.limit == nil {
+			n, err := copySourceDatagrams(ctx, dst, s.datagrams, s.timeouts, f, first)
+			return written + n, err
+		}
+		if sock != nil {
+			if _, err := sock.wait(ctx); err != nil {
+				return written, err
+			}
 		}
 		if _, err := f.wait(ctx, datagramWaitSize); err != nil {
 			return written, err
 		}
-		if bp == nil {
-			bp = largeBufs.Get()
-		}
+		bp := pool.Get()
 		buf := *bp
-		n, err := s.r.Read(buf)
+		var n int
+		var err error
+		if sock != nil {
+			var blocked bool
+			n, blocked, err = sock.readNow(buf)
+			if blocked {
+				pool.Put(bp)
+				continue
+			}
+		} else {
+			n, err = s.r.Read(buf)
+		}
 		if n > 0 || err == nil {
 			if first != nil {
 				first(buf[:n])
@@ -301,9 +310,11 @@ func copyDatagrams(ctx context.Context, dst io.Writer, s *relaySource, f *RelayF
 			m, werr := f.write(dst, buf[:n])
 			written += m
 			if werr != nil {
+				pool.Put(bp)
 				return written, werr
 			}
 		}
+		pool.Put(bp)
 		if err != nil {
 			return written, eofNil(err)
 		}
@@ -313,8 +324,7 @@ func copyDatagrams(ctx context.Context, dst io.Writer, s *relaySource, f *RelayF
 // copySourceDatagrams copies the datagrams of src to dst with one Write
 // each, in the buffers that src hands over, refreshing the deadlines of the
 // TimeoutConns ts around src before each.
-func copySourceDatagrams(ctx context.Context, dst io.Writer, src datagramSource, ts relayTimeouts, f *RelayFlow) (int64, error) {
-	first := f.firstHook()
+func copySourceDatagrams(ctx context.Context, dst io.Writer, src datagramSource, ts relayTimeouts, f *RelayFlow, first func([]byte)) (int64, error) {
 	var written int64
 	for {
 		if _, err := f.wait(ctx, datagramWaitSize); err != nil {
