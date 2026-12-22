@@ -13,7 +13,7 @@ import (
 	"github.com/djylb/netx/internal/netutil"
 )
 
-// streamSocket is a source read straight from a TCP, UDP or Unix stream socket,
+// streamSocket is a source read straight from a TCP or Unix stream socket,
 // also beneath this package's pass-through wrappers, which Relay can wait on
 // without a buffer. Other sources may hold data the socket does not show, as
 // a TLS connection does.
@@ -42,8 +42,6 @@ func socketSource(s *relaySource) relaySocket {
 	conn, ok := s.base.(net.Conn)
 	switch c := conn.(type) {
 	case *net.TCPConn:
-		sc = c
-	case *net.UDPConn:
 		sc = c
 	case *net.UnixConn:
 		if !netutil.IsStreamUnix(c) {
@@ -115,7 +113,7 @@ func (s *streamSocket) wait(context.Context) (bool, error) {
 	if s.err != nil {
 		return false, sockOpError(s.conn, "read", "recvfrom", s.err)
 	}
-	return s.n == 0 && !s.src.readsDatagrams(), nil
+	return s.n == 0, nil
 }
 
 // waitReadable waits until the socket is readable, as wait does, for a read
@@ -156,7 +154,7 @@ func (s *streamSocket) tryRead(b []byte) (int, bool, error) {
 		return 0, true, nil //nolint:nilerr // the error is left for wait to report
 	case s.err != nil:
 		return 0, false, sockOpError(s.conn, "read", "read", s.err)
-	case s.n == 0 && len(b) > 0 && !s.src.readsDatagrams():
+	case s.n == 0 && len(b) > 0:
 		return 0, false, io.EOF
 	}
 	return s.n, false, nil
@@ -199,5 +197,55 @@ func (s *streamSocket) readFromReady(_ context.Context, rf io.ReaderFrom, idle *
 		if !IsWouldBlock(err) {
 			return written, err
 		}
+	}
+}
+
+// udpReader lets the poller retry the receive itself. On EAGAIN the
+// callback returns the buffer before parking. No peek or sender address
+// is needed, including after a wake-up.
+func udpReader(s *relaySource, b *datagramBuffer) func() (int, error) {
+	c, ok := s.base.(*net.UDPConn)
+	if !ok || c == nil {
+		return nil
+	}
+	raw, err := c.SyscallConn()
+	if err != nil {
+		return nil
+	}
+	var n int
+	var readErr error
+	read := func(fd uintptr) bool {
+		p := b.get()
+		p = p[:s.limited(int64(len(p)))]
+		for {
+			n, readErr = syscall.Read(int(fd), p)
+			if readErr == nil {
+				return true
+			}
+			if errors.Is(readErr, syscall.EINTR) {
+				continue
+			}
+			if errors.Is(readErr, syscall.EAGAIN) || errors.Is(readErr, syscall.EWOULDBLOCK) {
+				b.release()
+				return false
+			}
+			return true
+		}
+	}
+	return func() (int, error) {
+		if s.exhausted() {
+			return 0, io.EOF
+		}
+		if err := s.timeouts.refresh(); err != nil {
+			return 0, err
+		}
+		if err := raw.Read(read); err != nil {
+			return 0, netutil.RawOpError(err, "read")
+		}
+		if readErr != nil {
+			return 0, sockOpError(c, "read", "read", readErr)
+		}
+		s.consumed(n)
+		return n, nil
 	}
 }

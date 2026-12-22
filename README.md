@@ -758,7 +758,8 @@ func relayExchange(ctx context.Context, client, backend net.Conn, head []byte, n
   their queued datagrams over and `FramedConn`s read each frame into a buffer
   that fits it, so idle UDP relays hold no buffer and each datagram is copied
   once. Datagram sources implementing `ReadNotifier` and UDP sockets on
-  Unix and Windows borrow a 64 KiB buffer only after they become readable.
+  Unix and Windows reuse one 64 KiB buffer across a burst and return it
+  before waiting for data or a rate limiter.
   Other datagram sources hold the buffer during a blocking read.
 - A direction with a `Wait`, `Done` or `First` hook still splices, in pieces
   so that `Done` sees bytes as they pass, but otherwise goes through Relay's

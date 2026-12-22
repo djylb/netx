@@ -26,8 +26,11 @@ func (wouldBlockError) WouldBlock() bool { return true }
 // says that a read found nothing yet, not that it failed. A source can so
 // signal it without depending on this package.
 func IsWouldBlock(err error) bool {
-	var wb interface{ WouldBlock() bool }
-	return errors.As(err, &wb) && wb.WouldBlock()
+	wb, ok := errors.AsType[interface {
+		error
+		WouldBlock() bool
+	}](err)
+	return ok && wb.WouldBlock()
 }
 
 // ReadNotifier is a source that can be read without blocking and that tells
@@ -85,8 +88,10 @@ type ReadNotifier interface {
 // notifySocket is a source read through a ReadNotifier beneath the wrappers
 // that pass reads on.
 type notifySocket struct {
-	src *relaySource
-	n   ReadNotifier
+	src    *relaySource
+	n      ReadNotifier
+	ready  chan struct{}
+	signal func()
 }
 
 // notifierSource returns the source's ReadNotifier, beneath the wrappers
@@ -110,16 +115,20 @@ func (s *notifySocket) wait(ctx context.Context) (bool, error) {
 	if err := s.src.timeouts.refresh(); err != nil {
 		return false, err
 	}
-	ready := make(chan struct{})
-	stop := s.notifyReadable(func() { close(ready) })
+	if s.ready == nil {
+		ready := make(chan struct{}, 1)
+		s.ready = ready
+		s.signal = func() { ready <- struct{}{} }
+	}
+	stop := s.notifyReadable(s.signal)
 	select {
-	case <-ready:
+	case <-s.ready:
 		return false, nil
 	case <-ctx.Done():
 		if stop() {
 			return false, context.Cause(ctx)
 		}
-		<-ready // called meanwhile: readable after all
+		<-s.ready // called meanwhile: readable after all
 		return false, nil
 	}
 }

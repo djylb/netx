@@ -269,52 +269,83 @@ type copyPool interface {
 	Put(bp *[]byte)
 }
 
-// copyDatagrams copies each datagram that a Read of s returns to dst with
-// one Write, empty datagrams included, which io.Copy would drop.
+// A datagramBuffer stays borrowed across a burst, but never across a
+// readiness wait or a limiter wait.
+type datagramBuffer struct {
+	pool copyPool
+	bp   *[]byte
+}
+
+func (b *datagramBuffer) get() []byte {
+	if b.bp == nil {
+		b.bp = b.pool.Get()
+	}
+	return *b.bp
+}
+
+func (b *datagramBuffer) release() {
+	if b.bp != nil {
+		b.pool.Put(b.bp)
+		b.bp = nil
+	}
+}
+
+// copyDatagrams copies one whole datagram per write, including empty ones.
 func copyDatagrams(ctx context.Context, dst io.Writer, s *relaySource, f *RelayFlow, pool copyPool) (int64, error) {
-	sock := s.socket()
 	first := f.firstHook()
+	if s.datagrams != nil && !s.prefixPending() && s.limit == nil {
+		return copySourceDatagrams(ctx, dst, s.datagrams, s.timeouts, f, first)
+	}
+	buf := &datagramBuffer{pool: pool}
+	defer buf.release()
+	udp := udpReader(s, buf)
+	notify := notifierSource(s)
+	paced := f != nil && f.Wait != nil
 	var written int64
 	for {
 		if s.datagrams != nil && !s.prefixPending() && s.limit == nil {
+			buf.release()
 			n, err := copySourceDatagrams(ctx, dst, s.datagrams, s.timeouts, f, first)
 			return written + n, err
 		}
-		if sock != nil {
-			if _, err := sock.wait(ctx); err != nil {
+		if paced {
+			buf.release()
+		}
+		if notify != nil && buf.bp == nil {
+			if _, err := notify.wait(ctx); err != nil {
 				return written, err
 			}
 		}
 		if _, err := f.wait(ctx, datagramWaitSize); err != nil {
 			return written, err
 		}
-		bp := pool.Get()
-		buf := *bp
 		var n int
 		var err error
-		if sock != nil {
+		switch {
+		case udp != nil && !s.prefixPending():
+			n, err = udp()
+		case notify != nil:
 			var blocked bool
-			n, blocked, err = sock.readNow(buf)
+			n, blocked, err = notify.readNow(buf.get())
 			if blocked {
-				pool.Put(bp)
+				buf.release()
 				continue
 			}
-		} else {
-			n, err = s.r.Read(buf)
+		default:
+			n, err = s.r.Read(buf.get())
 		}
 		if n > 0 || err == nil {
+			packet := (*buf.bp)[:n]
 			if first != nil {
-				first(buf[:n])
+				first(packet)
 				first = nil
 			}
-			m, werr := f.write(dst, buf[:n])
+			m, werr := f.write(dst, packet)
 			written += m
 			if werr != nil {
-				pool.Put(bp)
 				return written, werr
 			}
 		}
-		pool.Put(bp)
 		if err != nil {
 			return written, eofNil(err)
 		}

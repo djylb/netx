@@ -237,7 +237,8 @@ func (e *RelayError) Unwrap() error { return e.Err }
 // reads each frame into a buffer that fits it, so that an idle relay holds no
 // buffer and each datagram is copied once, and RelayFlow.Done may see more
 // than Wait's n for one. A datagram ReadNotifier and a UDP socket on
-// Unix or Windows wait for readability before borrowing a 64 KiB buffer.
+// Unix or Windows reuse one 64 KiB buffer across a burst and return it
+// before waiting for data or a RelayFlow.Wait hook.
 // Other datagram sources keep that buffer during Read.
 func Relay(ctx context.Context, a, b io.ReadWriteCloser, opts ...RelayOption) (aToB, bToA int64, err error) {
 	var cfg relayOptions

@@ -1,19 +1,20 @@
 package netx
 
 import (
-	"context"
+	"io"
 	"net"
 	"syscall"
 
 	"github.com/djylb/netx/internal/netutil"
 )
 
-type udpSocket struct {
-	src *relaySource
-	raw syscall.RawConn
-}
+func socketSource(*relaySource) relaySocket { return nil }
 
-func socketSource(s *relaySource) relaySocket {
+// A synchronous receive can block on an overlapped socket. Probe for
+// queued bytes between packets without changing the socket's mode.
+// RawConn.Read waits with a zero-byte peek when the count is zero,
+// which also handles an empty datagram at the head of the queue.
+func udpReader(s *relaySource, b *datagramBuffer) func() (int, error) {
 	c, ok := s.base.(*net.UDPConn)
 	if !ok || c == nil {
 		return nil
@@ -22,35 +23,32 @@ func socketSource(s *relaySource) relaySocket {
 	if err != nil {
 		return nil
 	}
-	return &udpSocket{src: s, raw: raw}
-}
-
-// On Windows RawConn.Read waits with a zero-byte peek for datagrams.
-// Return false once to request that wait, then read through the connection.
-func (s *udpSocket) wait(context.Context) (bool, error) {
-	if s.src.exhausted() {
-		return true, nil
-	}
-	if s.src.prefixPending() {
-		return false, nil
-	}
-	if err := s.src.timeouts.refresh(); err != nil {
-		return false, err
-	}
-	waited := false
-	if err := s.raw.Read(func(uintptr) bool {
+	var count [4]byte
+	var size uint32
+	var waited bool
+	ready := func(fd uintptr) bool {
 		if waited {
 			return true
 		}
+		const fionread = 0x4004667f
+		if b.bp != nil && syscall.WSAIoctl(syscall.Handle(fd), fionread, nil, 0, &count[0], 4, &size, nil, 0) == nil && count != [4]byte{} {
+			return true
+		}
+		b.release()
 		waited = true
 		return false
-	}); err != nil {
-		return false, netutil.RawOpError(err, "read")
 	}
-	return false, nil
-}
-
-func (s *udpSocket) readNow(b []byte) (int, bool, error) {
-	n, err := s.src.r.Read(b)
-	return n, false, err
+	return func() (int, error) {
+		if s.exhausted() {
+			return 0, io.EOF
+		}
+		if err := s.timeouts.refresh(); err != nil {
+			return 0, err
+		}
+		waited = false
+		if err := raw.Read(ready); err != nil {
+			return 0, netutil.RawOpError(err, "read")
+		}
+		return s.r.Read(b.get())
+	}
 }

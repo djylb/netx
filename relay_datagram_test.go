@@ -138,3 +138,31 @@ func TestIdleStreamBuffer(t *testing.T) {
 		}
 	})
 }
+
+func TestBusyDatagramBuffer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		src := &notifiedDatagrams{newFakeStream(false)}
+		pool := new(countedPool)
+		done := make(chan error, 1)
+		count := 0
+		sink := writerFunc(func(p []byte) (int, error) {
+			count++
+			if count < 10 {
+				src.feed([]byte("again"))
+			}
+			return len(p), nil
+		})
+		go func() { _, err := copyDatagrams(t.Context(), sink, newRelaySource(src), nil, pool); done <- err }()
+		synctest.Wait()
+		src.feed([]byte("start"))
+		synctest.Wait()
+		_, reads, regs := src.counts()
+		if count != 10 || reads != 0 || regs != 2 || pool.gets != 1 || pool.held != 0 {
+			t.Errorf("writes=%d reads=%d registrations=%d pool=%+v", count, reads, regs, pool)
+		}
+		src.finish(io.EOF)
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	})
+}
