@@ -166,7 +166,8 @@ func (d *Dialer) Check(network string, ap netip.AddrPort) error {
 // consider for network and address: an IP literal, or the addresses that
 // a host name resolves to, filtered by policy and network family,
 // deduplicated and interleaved by family starting with the first, as
-// Happy Eyeballs tries them. Lookup applies the destination policy without
+// Happy Eyeballs tries them. For UDP, addresses that are all loopback ones
+// start with IPv4. Lookup applies the destination policy without
 // checking LocalAddr. It returns a *DeniedError when the policy refuses
 // the name or address, or every address that the name resolves to.
 func (d *Dialer) Lookup(ctx context.Context, network, address string) ([]netip.AddrPort, error) {
@@ -214,6 +215,9 @@ func (d *Dialer) Lookup(ctx context.Context, network, address string) ([]netip.A
 	}
 	switch {
 	case len(allowed) > 0:
+		if strings.HasPrefix(network, "udp") {
+			loopback4First(allowed)
+		}
 		return interleave(allowed), nil
 	case denied != nil:
 		return nil, denied
@@ -314,6 +318,20 @@ func indexOf(strs []string, s string) int {
 		}
 	}
 	return 0
+}
+
+// loopback4First puts IPv4 first when every address is a loopback one. A UDP
+// dial to the first address succeeds whether or not anything listens there,
+// and services of "localhost" commonly listen on IPv4 alone.
+func loopback4First(addrs []netip.AddrPort) {
+	for _, ap := range addrs {
+		if !ap.Addr().IsLoopback() {
+			return
+		}
+	}
+	slices.SortStableFunc(addrs, func(a, b netip.AddrPort) int {
+		return a.Addr().BitLen() - b.Addr().BitLen()
+	})
 }
 
 // interleave orders addrs by alternating families, starting with the

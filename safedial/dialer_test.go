@@ -365,6 +365,22 @@ func TestDialLoopback(t *testing.T) {
 	assertDenied(t, err, ErrRemoteMismatch, ln.Addr().String())
 }
 
+func TestLookupLoopbackOrder(t *testing.T) {
+	r := newFakeResolver(map[string][]string{"localhost": {"::1", "127.0.0.1"}, "mixed.example": {"::1", "192.0.2.1"}})
+	d := &Dialer{Resolver: r, Policy: AllowPrefixes(netip.MustParsePrefix("0.0.0.0/0"), netip.MustParsePrefix("::/0"))}
+	for _, tt := range []struct{ network, name, first string }{
+		{"udp", "localhost", "127.0.0.1:53"},
+		{"udp6", "localhost", "[::1]:53"},
+		{"tcp", "localhost", "[::1]:53"},
+		{"udp", "mixed.example", "[::1]:53"},
+	} {
+		got, err := d.Lookup(context.Background(), tt.network, tt.name+":53")
+		if err != nil || got[0].String() != tt.first {
+			t.Errorf("Lookup(%s, %s) = %v, %v; want %s first", tt.network, tt.name, got, err, tt.first)
+		}
+	}
+}
+
 type dialerFunc func(ctx context.Context, network, address string) (net.Conn, error)
 
 func (f dialerFunc) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
