@@ -9,13 +9,16 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/pem"
 	"errors"
 	"math/big"
 	"net"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -452,6 +455,22 @@ func TestSummarize(t *testing.T) {
 		if !s.NotBefore.Equal(leaf.NotBefore) || !s.NotAfter.Equal(leaf.NotAfter) {
 			t.Errorf("Summarize() validity = %v..%v", s.NotBefore, s.NotAfter)
 		}
+	}
+	tmpl := leafTmpl("a.example.com")
+	tmpl.KeyUsage |= x509.KeyUsageKeyEncipherment
+	tmpl.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth}
+	tmpl.UnknownExtKeyUsage = []asn1.ObjectIdentifier{{1, 3, 6, 1, 4, 1, 99999, 1}}
+	key := testRSAKey(t)
+	first, second := newTestCert(t, tmpl, p.inter, key, p.interKey), p.leaf(t, key, "b.example.com")
+	s := Summarize(first)
+	if want := []string{"digitalSignature", "keyEncipherment", "serverAuth", "clientAuth", "1.3.6.1.4.1.99999.1"}; !slices.Equal(s.KeyUsages, want) {
+		t.Errorf("Summarize() usages = %q, want %q", s.KeyUsages, want)
+	}
+	if s.SignatureAlgorithm != "ECDSA-SHA256" {
+		t.Errorf("Summarize() signature = %q", s.SignatureAlgorithm)
+	}
+	if again := Summarize(second); s.KeyFingerprint != sha256.Sum256(first.RawSubjectPublicKeyInfo) || s.KeyFingerprint != again.KeyFingerprint || s.Fingerprint == again.Fingerprint {
+		t.Error("Summarize() key fingerprint does not follow the key")
 	}
 	if s := Summarize(p.root); !s.IsCA || !s.SelfSigned || s.Subject != "CN=Test Root" {
 		t.Errorf("Summarize(root) = %+v", s)

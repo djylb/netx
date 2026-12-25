@@ -201,6 +201,13 @@ type CertSummary struct {
 	// KeyType is RSA, ECDSA with its curve (ECDSA P-256), Ed25519, or the
 	// x509 algorithm name of another key.
 	KeyType string
+	// SignatureAlgorithm is the x509 name of the algorithm its issuer signed
+	// it with, such as SHA256-RSA or ECDSA-SHA256.
+	SignatureAlgorithm string
+	// KeyUsages are its key usages followed by its extended key usages, by
+	// their RFC 5280 names (digitalSignature, serverAuth). An extended usage
+	// crypto/x509 does not know is its dotted object identifier.
+	KeyUsages []string
 	// Names are the names it covers, as CertNames returns them.
 	Names Names
 	// KeyBits is the size of the key: the RSA modulus, the curve, or 256
@@ -208,6 +215,9 @@ type CertSummary struct {
 	KeyBits int
 	// Fingerprint is the SHA-256 of the DER certificate, as Fingerprint.
 	Fingerprint [sha256.Size]byte
+	// KeyFingerprint is the SHA-256 of the DER public key
+	// (SubjectPublicKeyInfo), which a renewal with the same key keeps.
+	KeyFingerprint [sha256.Size]byte
 	// SelfSigned reports IsSelfSigned.
 	SelfSigned bool
 	// IsCA reports whether it is a CA certificate, by basic constraints.
@@ -229,6 +239,10 @@ func Summarize(c *x509.Certificate) CertSummary {
 		SelfSigned:  IsSelfSigned(c),
 		IsCA:        c.BasicConstraintsValid && c.IsCA,
 		KeyType:     c.PublicKeyAlgorithm.String(),
+
+		SignatureAlgorithm: c.SignatureAlgorithm.String(),
+		KeyUsages:          keyUsages(c),
+		KeyFingerprint:     sha256.Sum256(c.RawSubjectPublicKeyInfo),
 	}
 	if c.SerialNumber != nil {
 		s.SerialNumber = c.SerialNumber.Text(16)
@@ -246,4 +260,21 @@ func Summarize(c *x509.Certificate) CertSummary {
 		s.KeyType, s.KeyBits = "Ed25519", 256
 	}
 	return s
+}
+
+// keyUsages returns the names of the usages of c.
+func keyUsages(c *x509.Certificate) []string {
+	var out []string
+	for u := x509.KeyUsageDigitalSignature; u <= x509.KeyUsageDecipherOnly; u <<= 1 {
+		if c.KeyUsage&u != 0 {
+			out = append(out, u.String())
+		}
+	}
+	for _, u := range c.ExtKeyUsage {
+		out = append(out, u.String())
+	}
+	for _, id := range c.UnknownExtKeyUsage {
+		out = append(out, id.String())
+	}
+	return out
 }

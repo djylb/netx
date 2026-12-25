@@ -468,8 +468,9 @@ func prove(challenger *tlsconn.Challenger, leaf *x509.Certificate, userKey crypt
   challenges kept in their shared store. Rate-limit proofs per user, since any
   self-signed key can make one.
 - `Summarize` describes a certificate for display: subject, issuer, serial
-  number, names, validity, fingerprint, key type and size, and whether it is
-  self-signed or a CA.
+  number, names, validity, key type and size, key usages, signature
+  algorithm, the fingerprints of the certificate and of its public key, and
+  whether it is self-signed or a CA.
 
 ### Framed messages
 
