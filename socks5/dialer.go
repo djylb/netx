@@ -29,6 +29,11 @@ type Dialer struct {
 	// receives addresses, as SOCKS4 servers without the 4a extension need.
 	// SOCKS4 uses the first IPv4 address, SOCKS5 the first address.
 	Resolver *net.Resolver
+	// ListenUDP, if set, opens the local UDP socket of ListenPacket, which
+	// owns it from then on. It lets the socket take the local address and the
+	// options that Forward gives the control connection, such as a routing
+	// mark. Nil means netx.ListenEphemeralUDP.
+	ListenUDP func(ctx context.Context) (net.PacketConn, error)
 	// ProxyAddr is the proxy's host:port.
 	ProxyAddr string
 	// Username and Password are offered with SOCKS5 username/password
@@ -183,11 +188,11 @@ func (d *Dialer) request(c net.Conn, cmd Command, dst netx.Addr) (netx.Addr, err
 }
 
 // ListenPacket opens a UDP association through the SOCKS5 proxy: it dials
-// the proxy with Forward, opens a local UDP socket with
-// netx.ListenEphemeralUDP and runs Handshake for CmdUDPAssociate, announcing
-// the socket's port. ctx bounds the setup only. The association lasts until
-// the UDPConn is closed, which closes the control connection, or until the
-// proxy ends the control connection, which closes the UDPConn.
+// the proxy with Forward, opens a local UDP socket with ListenUDP and runs
+// Handshake for CmdUDPAssociate, announcing the socket's port. ctx bounds
+// the setup only. The association lasts until the UDPConn is closed, which
+// closes the control connection, or until the proxy ends the control
+// connection, which closes the UDPConn.
 //
 // The datagrams go from the local socket straight to the proxy's relay, and
 // proxies accept them only from the IP address of the control connection, so
@@ -204,14 +209,14 @@ func (d *Dialer) ListenPacket(ctx context.Context) (*UDPConn, error) {
 	if err != nil {
 		return nil, err
 	}
-	pc, err := netx.ListenEphemeralUDP(ctx, nil)
+	pc, err := d.listenUDP(ctx)
 	if err != nil {
 		_ = ctrl.Close()
 		return nil, err
 	}
 	// The address is left unspecified: the proxy takes it from the control
 	// connection, as a NAT may rewrite it.
-	announced := netx.Addr{Port: uint16(pc.LocalAddr().(*net.UDPAddr).Port)}
+	announced := netx.Addr{Port: netutil.PeerAddrPort(pc.LocalAddr()).Port()}
 	bound, err := d.Handshake(ctx, ctrl, CmdUDPAssociate, announced)
 	if err != nil {
 		_ = pc.Close()
@@ -226,6 +231,40 @@ func (d *Dialer) ListenPacket(ctx context.Context) (*UDPConn, error) {
 	u := &UDPConn{ctrl: ctrl, pc: pc, relay: relay}
 	go u.watch()
 	return u, nil
+}
+
+func (d *Dialer) listenUDP(ctx context.Context) (udpSocket, error) {
+	if d.ListenUDP == nil {
+		return netx.ListenEphemeralUDP(ctx, nil)
+	}
+	pc, err := d.ListenUDP(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if s, ok := pc.(udpSocket); ok {
+		return s, nil
+	}
+	return addrPortSocket{pc}, nil
+}
+
+// udpSocket is a socket that reads and writes without allocating addresses,
+// as a *net.UDPConn.
+type udpSocket interface {
+	net.PacketConn
+	ReadFromUDPAddrPort(p []byte) (int, netip.AddrPort, error)
+	WriteToUDPAddrPort(p []byte, to netip.AddrPort) (int, error)
+}
+
+// addrPortSocket makes a udpSocket of any other net.PacketConn.
+type addrPortSocket struct{ net.PacketConn }
+
+func (s addrPortSocket) ReadFromUDPAddrPort(p []byte) (int, netip.AddrPort, error) {
+	n, from, err := s.ReadFrom(p)
+	return n, netutil.PeerAddrPort(from), err
+}
+
+func (s addrPortSocket) WriteToUDPAddrPort(p []byte, to netip.AddrPort) (int, error) {
+	return s.WriteTo(p, net.UDPAddrFromAddrPort(to))
 }
 
 // relayAddr returns the address to send datagrams to from the bound address
@@ -286,7 +325,7 @@ func localIP(ip netip.Addr) bool {
 // taking only datagrams from the relay. It is safe for concurrent use.
 type UDPConn struct {
 	ctrl  net.Conn
-	pc    *net.UDPConn
+	pc    udpSocket
 	relay netip.AddrPort
 	once  sync.Once
 }

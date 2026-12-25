@@ -286,13 +286,21 @@ func TestDialerListenPacket(t *testing.T) {
 	}
 	upstream := &socks5.Server{UDPSocket: pc}
 	upAddr := serve(t, upstream)
-	d := &socks5.Dialer{ProxyAddr: upAddr}
+	var opened net.PacketConn
+	d := &socks5.Dialer{ProxyAddr: upAddr, ListenUDP: func(ctx context.Context) (net.PacketConn, error) {
+		c, err := netx.ListenEphemeralUDP(ctx, nil)
+		opened = struct{ net.PacketConn }{c} // without the methods of a *net.UDPConn
+		return opened, err
+	}}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	u, err := d.ListenPacket(ctx)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if opened == nil || u.LocalAddr() != opened.LocalAddr() {
+		t.Fatalf("LocalAddr() = %v, want that of the socket ListenUDP opened", u.LocalAddr())
 	}
 	if got := u.RelayAddr(); got != pc.LocalAddr().(*net.UDPAddr).AddrPort() {
 		t.Fatalf("RelayAddr() = %v, want %v", got, pc.LocalAddr())
